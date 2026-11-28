@@ -1,5 +1,6 @@
 import { resolvePiExecutable } from "../runtime/pi-executable.js";
 import { resolveOmpExecutable } from "../runtime/omp-executable.js";
+import { resolveCursorExecutable } from "../runtime/cursor-executable.js";
 import { createHash, randomUUID } from "node:crypto";
 import { open, rename, unlink } from "node:fs/promises";
 import os from "node:os";
@@ -222,7 +223,7 @@ export class HubEngineSettings {
           danglingLinks = diagnosed.danglingLinks;
         } else {
           const pathDiagnosed = diagnoseExecutableCandidates(defaultCmd, taggedDirs, env, platform);
-          const autoCmd = id === "pi" ? resolvePiExecutable(baselineEnv, platform) : id === "omp" ? resolveOmpExecutable(baselineEnv, platform) : id === "deepseek" ? resolveDeepSeekExecutable(baselineEnv, platform) : defaultCmd;
+          const autoCmd = id === "cursor" ? resolveCursorExecutable(baselineEnv, platform) : id === "pi" ? resolvePiExecutable(baselineEnv, platform) : id === "omp" ? resolveOmpExecutable(baselineEnv, platform) : id === "deepseek" ? resolveDeepSeekExecutable(baselineEnv, platform) : defaultCmd;
           command = autoCmd;
           if (p.isAbsolute(autoCmd)) {
             const knownDiagnosed = diagnoseExecutableCandidates(autoCmd, taggedDirs, baselineEnv, platform);

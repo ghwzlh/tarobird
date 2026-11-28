@@ -1,3 +1,4 @@
+import { resolveCursorExecutable } from "../runtime/cursor-executable.js";
 import { resolvePiExecutable } from "../runtime/pi-executable.js";
 import { resolveOmpExecutable } from "../runtime/omp-executable.js";
 import { ENGINE_SETTINGS_REPAIR_HINT, type EngineDiscoveryRule } from "../client-protocol/engine-settings.js";
@@ -98,7 +99,7 @@ export function mergeDiscoveryMetadata(
 }
 
 export type InspectedEngine = {
-  engine: "codex" | "claude" | "pi" | "omp" | "antigravity" | "kimi" | "deepseek";
+  engine: "codex" | "claude" | "pi" | "omp" | "antigravity" | "kimi" | "deepseek" | "cursor";
   installed: boolean;
   executable?: string;
   version?: string | null;
@@ -119,6 +120,7 @@ export function inspectEngines(
   const explicitEnv = context?.baseEnv ?? env;
   return ([
     ["codex", env.CODEX_EXECUTABLE || "codex"], ["claude", env.CLAUDE_EXECUTABLE || "claude"],
+    ["cursor", resolveCursorExecutable(env)],
     ["pi", resolvePiExecutable(env, platform)],
     ["omp", resolveOmpExecutable(env, platform)],
     ["antigravity", env.ANTIGRAVITY_EXECUTABLE || "agy"], ["kimi", env.KIMI_EXECUTABLE || "kimi"],

@@ -280,7 +280,7 @@ export interface EngineApprovalScopes {
 }
 
 export interface EngineApprovalRequest {
-  engine: "claude" | "codex" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp";
+  engine: "claude" | "codex" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "cursor";
   toolName: string;
   toolInput: unknown;
   /** Name of the worker / subagent requesting approval or asking a question (e.g. swarm worker). */

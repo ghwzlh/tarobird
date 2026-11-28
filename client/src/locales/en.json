@@ -1,4 +1,9 @@
 {
+  "普通审批 · Cursor": "Manual approvals · Cursor",
+  "跳过审批 · Cursor": "Bypass approvals · Cursor",
+  "在对话中确认 Cursor 原生工具审批；提问和计划仍需回答。不提供系统沙箱。": "Confirm native Cursor tool requests in the conversation; questions and plans still require an answer. No system sandbox is provided.",
+  "自动允许 Cursor 原生工具审批；提问和计划仍需回答。不提供系统沙箱。": "Allow native Cursor tool requests automatically; questions and plans still require an answer. No system sandbox is provided.",
+  "Cursor 模型列表暂不可用；请在主机运行 agent login，然后重新读取模型。仍可跟随引擎默认模型。": "Cursor models are temporarily unavailable. Run agent login on the host, then refresh. You can still follow the engine default.",
   "额度": "Quota",
   "指定 Bot 回复": "Designated Bot",
   "此群已开启指定 Bot 回复，请更新 App 后发送，或先 @ 指定回复的 Bot。": "This group uses Designated Bot replies. Update the App before sending, or @-mention the Bot to reply.",

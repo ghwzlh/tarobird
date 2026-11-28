@@ -63,6 +63,16 @@ async function withCommandInstance(
 }
 
 describe("shared engine command rules", () => {
+  it("keeps Cursor permissions and effort honest and refuses unsupported goal mode", async () => {
+    await withCommandInstance({ engine: "cursor", approvalMode: "normal" }, async (send, stateDir) => {
+      expect((await send("/yolo on")).join("\n")).toContain("does not provide sandboxed full-auto");
+      expect((await readConfig(stateDir)).approvalMode).toBe("normal");
+      expect((await send("/effort high")).join("\n")).toContain("does not expose a separate effort");
+      expect((await readConfig(stateDir)).effort).toBeUndefined();
+      expect((await send("/goal build a page")).join("\n")).toContain("No task was started");
+      expect((await send("/usage")).join("\n")).toContain("budgets cannot track or limit Cursor");
+    });
+  });
   it("does not claim Pi enabled sandboxed YOLO or silently change its existing permissions", async () => {
     await withCommandInstance({ engine: "pi", approvalMode: "bypass" }, async (send, stateDir) => {
       expect((await send("/yolo on")).join("\n")).toContain("Pi does not provide sandboxed full-auto");

@@ -5,7 +5,7 @@
 <h3 align="center">An open-source ADE that works like a messaging app.<br>Chat with the AI agents on your computer, from desktop or phone. Built for developers and everyday people.</h3>
 
 <p align="center">
-  Codex · Claude Code · Kimi Code · DeepSeek Harness · Antigravity · Pi · oh-my-pi (omp)
+  Codex · Claude Code · Kimi Code · DeepSeek Harness · Antigravity · Pi · oh-my-pi (omp) · Cursor
 </p>
 
 <p align="center">
@@ -220,6 +220,8 @@ Install and sign in to any one engine on the computer that runs your Bots to get
 **oh-my-pi (`omp`):** [oh-my-pi native integration](docs/client/omp-engine.md) connects directly to `omp --mode rpc-ui` via its dedicated v2 RPC protocol (per-prompt `prompt_result` + `session_settled`, `steer` / `follow_up` / `aside` queues, and native subagent task tracking) as a separate engine alongside Pi.
 
 <a id="engines"></a>
+
+**Cursor (source integration):** [Cursor official ACP](docs/client/cursor-engine.md) supports ordinary Bots, streamed tasks, durable sessions, approvals, questions, stop and native model selection in the App and headless CLI. Install and sign in to Cursor Agent on the host. Cursor defaults to manual tool approval and has no separate effort control. Availability in installed Apps depends on a future release.
 
 > [!IMPORTANT]
 > Most engines default to full access. Adjust this in the Bot's **Permissions & approvals**. See [Engines and permissions](docs/details.md#engines-and-permissions) for models, effort and permission details.

@@ -73,6 +73,7 @@ const serviceEnvironment = (manifest: Manifest) => ({ ...manifest.environment, .
 export const SERVICE_EXTRA_ENVIRONMENT_CAPABILITY = "service-extra-environment-v1";
 export const PI_STATE_CAPABILITY = "pi-state-v1";
 export const OMP_STATE_CAPABILITY = "omp-state-v1";
+export const CURSOR_STATE_CAPABILITY = "cursor-state-v1";
 const refreshSchema = z.object({ before: manifestSchema, after: manifestSchema });
 const manifestFile = (directory: string) => path.join(directory, "host-service.json");
 const refreshFile = (directory: string) => path.join(directory, "host-service-refresh.json");
@@ -306,6 +307,13 @@ async function assertEnvironmentRuntime(entrypoint: string, extraEnvironment?: R
       const recovery = [ompPath ? "reset the omp program path in engine settings" : "", ompEnvironment ? "reinstall the service without omp environment overrides" : ""].filter(Boolean).join(" and ");
       throw new Error(`host_service_runtime_omp_state_incompatible: selected runtime cannot read persisted omp settings; ${recovery} before selecting an older runtime`);
     }
+  }
+  if (!Array.isArray(capabilities) || !capabilities.includes(CURSOR_STATE_CAPABILITY)) {
+    let cursorPath = false;
+    try { cursorPath = state ? readHostEngineSettings(state.directory).paths.cursor !== undefined : false; }
+    catch { throw new Error("host_service_runtime_cursor_state_unverified: repair engine settings before selecting an older runtime"); }
+    const cursorEnvironment = state?.environment?.CURSOR_EXECUTABLE !== undefined || extraEnvironment?.CURSOR_EXECUTABLE !== undefined;
+    if (cursorPath || cursorEnvironment) throw new Error("host_service_runtime_cursor_state_incompatible: reset the Cursor program path and remove Cursor service environment overrides before selecting an older runtime");
   }
   if (names.length && (!Array.isArray(capabilities) || !capabilities.includes(SERVICE_EXTRA_ENVIRONMENT_CAPABILITY))) throw new Error(`host_service_runtime_environment_incompatible: selected runtime cannot preserve ${names.sort().join(", ")}`);
 }

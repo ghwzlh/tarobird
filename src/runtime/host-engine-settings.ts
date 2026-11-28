@@ -1,3 +1,4 @@
+import { resolveCursorExecutable } from "./cursor-executable.js";
 import { randomUUID } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, lstatSync, readSync } from "node:fs";
 import { open, rename, unlink } from "node:fs/promises";
@@ -31,8 +32,8 @@ import {
   setCanonicalWindowsPath,
 } from "./windows-registry-path.js";
 
-export const ENGINE_COMMANDS = { codex: "codex", claude: "claude", antigravity: "agy", kimi: "kimi", deepseek: "dsh", pi: "pi", omp: "omp" } as const;
-export const ENGINE_ENV_KEYS = { codex: "CODEX_EXECUTABLE", claude: "CLAUDE_EXECUTABLE", antigravity: "ANTIGRAVITY_EXECUTABLE", kimi: "KIMI_EXECUTABLE", deepseek: "DSH_EXECUTABLE", pi: "PI_EXECUTABLE", omp: "OMP_EXECUTABLE" } as const;
+export const ENGINE_COMMANDS = { codex: "codex", claude: "claude", antigravity: "agy", kimi: "kimi", deepseek: "dsh", pi: "pi", omp: "omp", cursor: "agent" } as const;
+export const ENGINE_ENV_KEYS = { codex: "CODEX_EXECUTABLE", claude: "CLAUDE_EXECUTABLE", antigravity: "ANTIGRAVITY_EXECUTABLE", kimi: "KIMI_EXECUTABLE", deepseek: "DSH_EXECUTABLE", pi: "PI_EXECUTABLE", omp: "OMP_EXECUTABLE", cursor: "CURSOR_EXECUTABLE" } as const;
 export const engineSettingsFile = (directory: string) => path.join(directory, "engine-settings.json");
 export const engineDiscoveryCacheFile = (directory: string) => path.join(directory, "engine-discovery-cache.json");
 export const storedEngineSettingsSchema = z.object({
@@ -308,7 +309,7 @@ export function hostEngineEnvironment(
 /** Auto command an engine launches with: Pi, oh-my-pi and DeepSeek resolve their
  * own install locations; the rest use their bare command on PATH. */
 function engineCommandFor(engine: HostEngine, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
-  return engine === "pi"
+  return engine === "cursor" ? resolveCursorExecutable(env, platform) : engine === "pi"
     ? resolvePiExecutable(env, platform)
     : engine === "omp"
       ? resolveOmpExecutable(env, platform)

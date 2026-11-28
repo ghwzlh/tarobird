@@ -7,7 +7,8 @@ import { createCoreServiceRuntime } from "../src/core/runtime.js";
 import { withChannelProfile } from "../src/gateway/platform-profile.js";
 import { SessionStore } from "../src/state/session-store.js";
 
-describe("Pi resume cards", () => {
+describe.each(["pi", "cursor"] as const)("%s resume cards", engine => {
+  const name = engine === "pi" ? "Pi" : "Cursor";
   it.each(["zh", "en"] as const)("binds a validated Pi history and workspace in %s", async locale => {
     const stateDir = await mkdtemp(path.join(os.tmpdir(), "tarobird-pi-resume-card-"));
     const conversationKey = "lark:gw_pi_fixture";
@@ -24,12 +25,12 @@ describe("Pi resume cards", () => {
       handleAuthorizedMessage: vi.fn(async () => ({ text: "Must not invoke a model" })),
     };
     try {
-      await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine: "pi", locale }));
+      await writeFile(path.join(stateDir, "config.json"), JSON.stringify({ engine, locale }));
       const handled = await withChannelProfile("gateway", () => handleCoreCardAction({
         stateDir, channel, bridge, runtime: createCoreServiceRuntime(),
         event: {
           chatId: "gw_pi_fixture", messageId: "msg_resume", operator: { openId: "user_fixture" },
-          action: { value: { cctb_lark: "resume", engine: "pi", conversationKey,
+          action: { value: { cctb_lark: "resume", engine, conversationKey,
             bridgeChatType: "private", sessionId, workspacePath: "/workspace/forged-path" } },
         },
       }));
@@ -40,7 +41,7 @@ describe("Pi resume cards", () => {
       expect(record?.resume).toEqual({ sessionId, dirName: sessionId, workspacePath: await realpath(stateDir) });
       expect(bridge.handleAuthorizedMessage).not.toHaveBeenCalled();
       const messages = JSON.stringify(channel.send.mock.calls);
-      expect(messages).toContain("Pi");
+      expect(messages).toContain(name);
       expect(messages).not.toContain("Kimi");
       expect(messages).not.toContain("/workspace/forged-path");
     } finally { await rm(stateDir, { recursive: true, force: true }); }

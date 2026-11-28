@@ -78,6 +78,7 @@ function ModelDialog({ connection, bot, online, close, returnFocus }: { connecti
         </select></label>}
         {(data.engine === "pi" || data.engine === "omp") && <><PiModelCatalogNotice engine={data.engine} status={data.catalogStatus}/><button type="button" disabled={busy || !online} onClick={() => { setCustom(!custom); }}>{custom ? t("从列表选择模型") : t("自定义模型…")}</button></>}
         {data.engine === "deepseek" && <DeepSeekModelCatalogNotice status={data.catalogStatus} defaultUnavailable={defaultUnavailable}/>}
+        {data.engine === "cursor" && data.catalogStatus === "unavailable" && <p role="status">{t("Cursor 模型列表暂不可用；请在主机运行 agent login，然后重新读取模型。仍可跟随引擎默认模型。")}</p>}
         {custom && <label>{t("模型 ID")}<input aria-label={t("模型 ID")} value={draft} maxLength={data.engine === "pi" || data.engine === "omp" || data.engine === "deepseek" ? 512 : 128} disabled={busy || !online} autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={event => {
           const value = event.target.value; setDraft(value);
           const choices = data.choices.find(choice => choice.id === value)?.efforts ?? data.customEfforts;

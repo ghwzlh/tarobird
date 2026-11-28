@@ -1,3 +1,4 @@
+import { resolveCursorExecutable } from "./runtime/cursor-executable.js";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -38,6 +39,7 @@ export interface EnvSource {
   PI_CODING_AGENT_DIR?: string;
   PI_CODING_AGENT_SESSION_DIR?: string;
   PI_CONFIG_DIR?: string;
+  CURSOR_EXECUTABLE?: string;
   OMP_EXECUTABLE?: string;
   OMP_CONFIG_DIR?: string;
   OMP_PROFILE?: string;
@@ -210,6 +212,7 @@ function resolveBaseConfig(env: EnvSource, telegramBotToken: string): AppConfig 
     kimiExecutable: resolveDefaultKimiExecutable(env),
     piExecutable: resolvePiExecutable(env as NodeJS.ProcessEnv),
     ompExecutable: resolveOmpExecutable(env as NodeJS.ProcessEnv),
+    cursorExecutable: resolveCursorExecutable(env as NodeJS.ProcessEnv),
     antigravityExecutable: resolveDefaultAntigravityExecutable(env),
   };
 }

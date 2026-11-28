@@ -2,6 +2,9 @@ import type { HOST_EN } from "./host-en.js";
 
 /** Japanese Host/Gateway/Core message catalog (Chinese source key -> Japanese text). */
 export const HOST_JA: Record<keyof typeof HOST_EN, string> = {
+  "用法: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|cursor]": "使い方: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|cursor]",
+  "已断开当前 {0} session。下一条消息会新建 session。": "現在の {0} セッションを切断しました。次のメッセージで新しいセッションを作成します。",
+  "当前没有绑定的 {0} session。": "現在 {0} セッションは接続されていません。",
   "用法：{0}": "使い方：{0}",
   // src/core/locale.ts
   "已停止。": "停止しました。",

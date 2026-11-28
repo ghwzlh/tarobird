@@ -26,7 +26,7 @@ import { CoreKnownChatStore } from "./known-chats.js";
 import { readRawCoreConfig } from "./locale.js";
 import { coreAccessChatIdFromConversationKey, stableCoreNumericId } from "./message-normalizer.js";
 
-const CORE_CONFIG_ENGINES: InstanceEngine[] = ["codex", "claude", "kimi", "deepseek", "antigravity", "pi", "omp"];
+const CORE_CONFIG_ENGINES: InstanceEngine[] = ["codex", "claude", "kimi", "deepseek", "antigravity", "pi", "omp", "cursor"];
 
 export type CoreConfigActionName = "engine" | "fast" | "yolo" | "locale" | "group" | "refresh" | "submit";
 
@@ -126,6 +126,7 @@ export async function renderCoreConfigCard(input: CoreConfigCardContext): Promis
       button(optionLabel(labels.deepseek, cfg.engine === "deepseek", labels), "engine", "deepseek", input, cfg.engine === "deepseek" ? "primary" : "default"),
       button(optionLabel(labels.antigravity, cfg.engine === "antigravity", labels), "engine", "antigravity", input, cfg.engine === "antigravity" ? "primary" : "default"),
       ...(cfg.role === "dispatcher" ? [] : [
+        button(optionLabel("Cursor", cfg.engine === "cursor", labels), "engine", "cursor", input, cfg.engine === "cursor" ? "primary" : "default"),
         button(optionLabel(labels.pi, cfg.engine === "pi", labels), "engine", "pi", input, cfg.engine === "pi" ? "primary" : "default"),
         button(optionLabel(labels.omp, cfg.engine === "omp", labels), "engine", "omp", input, cfg.engine === "omp" ? "primary" : "default"),
       ]),
@@ -135,7 +136,7 @@ export async function renderCoreConfigCard(input: CoreConfigCardContext): Promis
       button(optionLabel(labels.fastOff, !fastOn, labels), "fast", "off", input, !fastOn ? "primary" : "default"),
     ]),
     section(labels.approvalSection, [
-      ...(cfg.engine === "pi" || cfg.engine === "omp" ? [] : [button(optionLabel(labels.yoloOn, resolvedApprovalMode === "full-auto", labels), "yolo", "on", input, resolvedApprovalMode === "full-auto" ? "primary" : "default")]),
+      ...(cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "cursor" ? [] : [button(optionLabel(labels.yoloOn, resolvedApprovalMode === "full-auto", labels), "yolo", "on", input, resolvedApprovalMode === "full-auto" ? "primary" : "default")]),
       button(optionLabel(labels.yoloOff, resolvedApprovalMode === "normal", labels), "yolo", "off", input, resolvedApprovalMode === "normal" ? "primary" : "default"),
       button(optionLabel(labels.yoloUnsafe, resolvedApprovalMode === "bypass", labels), "yolo", "unsafe", input, resolvedApprovalMode === "bypass" ? "danger" : "default"),
     ]),
@@ -279,7 +280,8 @@ async function applyEngineAction(stateDir: string, value: string | undefined, lo
   }
   const selected = value as InstanceEngine;
   const cfg = await loadInstanceConfig(stateDir);
-  if ((selected === "pi" || selected === "omp") && cfg.role === "dispatcher") {
+  if ((selected === "pi" || selected === "omp" || selected === "cursor") && cfg.role === "dispatcher") {
+    if (selected === "cursor") return !isChineseLocale(locale) ? "Cursor is available for ordinary Bots only." : "Cursor 仅用于普通 Bot。";
     return selected === "omp"
       ? (!isChineseLocale(locale) ? "omp is available for ordinary Bots, not Superagent Bots." : "omp 仅用于普通 Bot，不支持幕僚长。")
       : (!isChineseLocale(locale) ? "Pi is available for ordinary Bots, not Superagent Bots." : "Pi 仅用于普通 Bot，不支持幕僚长。");
@@ -335,6 +337,7 @@ async function applyFastAction(stateDir: string, value: string | undefined, loca
 async function applyYoloAction(stateDir: string, value: string | undefined, locale: Locale): Promise<string> {
   if (value === "on") {
     const currentEngine = (await loadInstanceConfig(stateDir)).engine;
+    if (currentEngine === "cursor") return isChineseLocale(locale) ? "Cursor 不提供带沙箱的 full-auto，权限未更改。" : "Cursor does not provide sandboxed full-auto. Permissions are unchanged.";
     if (currentEngine === "pi") return hostT(locale, "Pi 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。");
     if (currentEngine === "omp") return hostT(locale, "omp 不提供带沙箱的 full-auto，权限未更改；请选择普通审批或 unsafe bypass。");
     await updateInstanceApprovalMode(stateDir, "full-auto");
@@ -498,14 +501,14 @@ function configFormSection(
       ["kimi", "Kimi"],
       ["deepseek", "DeepSeek Harness"],
       ["antigravity", "Antigravity"],
-      ...(cfg.role === "dispatcher" ? [] : [["pi", "Pi"] as [string, string], ["omp", "omp"] as [string, string]]),
+      ...(cfg.role === "dispatcher" ? [] : [["cursor", "Cursor"] as [string, string], ["pi", "Pi"] as [string, string], ["omp", "omp"] as [string, string]]),
     ]),
     selectStatic("fast", cfg.codexServiceTier === "fast" ? "on" : "off", [
       ["on", hostT(locale, "Fast 开")],
       ["off", hostT(locale, "Fast 关")],
     ]),
     selectStatic("yolo", yoloValue, [
-      ...(cfg.engine === "pi" || cfg.engine === "omp" ? [] : [["on", hostT(locale, "YOLO 开")] as [string, string]]),
+      ...(cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "cursor" ? [] : [["on", hostT(locale, "YOLO 开")] as [string, string]]),
       ["off", hostT(locale, "YOLO 关")],
       ["unsafe", "Unsafe bypass"],
     ]),

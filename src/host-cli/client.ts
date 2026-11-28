@@ -5,7 +5,7 @@ import path from "node:path";
 import { WebSocket } from "ws";
 import { z } from "zod";
 import { botRoleSchema } from "../client-protocol/dispatch.js";
-import { CHUNK_BYTES, idSchema, MAX_FRAME_BYTES, pairingSchema } from "../client-protocol/index.js";
+import { CHUNK_BYTES, clientFrameSchema, idSchema, MAX_FRAME_BYTES, pairingSchema, type ClientFrame } from "../client-protocol/index.js";
 import { CROSS_HOST_GROUPS_CAPABILITY } from "../client-protocol/group-members.js";
 import { nodeFrameReader } from "../client-protocol/fragments-node.js";
 import { BOT_LOCAL_REQUEST_TIMEOUT_MS } from "../client-protocol/bot-messages.js";
@@ -26,7 +26,8 @@ const TIMEOUT_MS = 30_000;
 const identitySchema = z.object({ deviceId: idSchema, publicKey: z.string(), privateKey: z.string(), hubPublicKey: z.string() });
 type Identity = z.infer<typeof identitySchema>;
 const readySchema = z.object({ type: z.literal("ready"), sessionToken: z.string().min(1), expiresAt: z.number(), serverCapabilities: z.array(z.string()), bots: z.array(z.object({ id: idSchema, name: z.string(), engine: z.string(), model: z.string(), effort: z.string(), online: z.number(), managed: z.number().optional(), deletedAt: z.number().optional(), defaultAvatar: z.string().max(64).optional(), role: botRoleSchema.optional().catch(undefined) })) });
-type AuthenticatedReady = z.infer<typeof readySchema>;
+type AuthenticatedReady = z.infer<typeof readySchema> & { receipt?: Record<string, unknown> };
+type OwnerOperation = { frame: ClientFrame; matches: (frame: Record<string, unknown>) => boolean };
 export type HostReady = Omit<AuthenticatedReady, "sessionToken">;
 
 export class HostCliError extends Error {
@@ -177,6 +178,18 @@ export class LocalHostClient {
   supports(capability: string): boolean { return this.ready.serverCapabilities.includes(capability); }
   get bots(): Bot[] { return this.ready.bots.filter(bot => !bot.deletedAt) as Bot[]; }
   close(): void { this.closed = true; }
+  /** Same App protocol and idempotent receipts. Never replay an uncertain write. */
+  async submitOwnerOperation(raw: unknown): Promise<Record<string, unknown>> {
+    if (this.closed) throw new HostCliError("cli_client_closed");
+    const frame = clientFrameSchema.parse(raw);
+    if (frame.type !== "message.send" && frame.type !== "interaction.submit") throw new HostCliError("cli_operation_unsupported");
+    if (Buffer.byteLength(JSON.stringify(frame)) > MAX_FRAME_BYTES) throw new HostCliError("cli_request_too_large");
+    const result = await authenticate(this.url, this.deviceId, this.publicKey, this.#key, { frame, matches: reply =>
+      frame.type === "message.send" ? reply.type === "message.ack" && reply.clientMsgId === frame.clientMsgId
+        : reply.type === "interaction.ack" && reply.clientActionId === frame.clientActionId });
+    if (!result.receipt) throw new HostCliError("cli_operation_unconfirmed");
+    return result.receipt;
+  }
   async request<T = unknown>(route: string, method = "GET", body?: unknown): Promise<T> {
     const payload = body === undefined ? undefined : JSON.stringify(body);
     if (payload && Buffer.byteLength(payload) > (route === "/api/bot-messages/local" ? 12 * 1024 * 1024 : MAX_REPLY_BYTES)) throw new HostCliError("cli_request_too_large");
@@ -221,18 +234,19 @@ export class LocalHostClient {
   }
 }
 
-function authenticate(url: string, deviceId: string, publicKey: string, key: KeyObject): Promise<AuthenticatedReady> {
+function authenticate(url: string, deviceId: string, publicKey: string, key: KeyObject, operation?: OwnerOperation): Promise<AuthenticatedReady> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url.replace(/^http/, "ws") + "/ws", { maxPayload: MAX_FRAME_BYTES, handshakeTimeout: TIMEOUT_MS });
     const reader = nodeFrameReader(), nonce = randomBytes(32).toString("base64url");
-    let verified = false, settled = false, received = 0;
+    let verified = false, settled = false, received = 0, ready: AuthenticatedReady | undefined;
     const finish = (error?: Error, ready?: AuthenticatedReady) => {
       if (settled) return; settled = true; clearTimeout(timer); reader.clear(); socket.terminate();
       if (error) reject(error); else resolve(ready!);
     };
-    const timer = setTimeout(() => finish(new HostCliError("cli_auth_timeout")), TIMEOUT_MS);
-    socket.on("error", error => finish(error));
-    socket.on("close", () => { if (!settled) finish(new HostCliError("cli_auth_disconnected")); });
+    const uncertain = () => !!(ready && operation);
+    const timer = setTimeout(() => finish(new HostCliError(uncertain() ? "cli_operation_unconfirmed" : "cli_auth_timeout")), TIMEOUT_MS);
+    socket.on("error", error => finish(uncertain() ? new HostCliError("cli_operation_unconfirmed") : error));
+    socket.on("close", () => { if (!settled) finish(new HostCliError(uncertain() ? "cli_operation_unconfirmed" : "cli_auth_disconnected")); });
     socket.on("open", () => socket.send(JSON.stringify({ v: 1, type: "hello", deviceId, nonce, protocolVersions: [1], capabilities: ["fragments.v1", "management.v1", CROSS_HOST_GROUPS_CAPABILITY], cursors: {} })));
     socket.on("message", (raw, binary) => {
       if (settled) return;
@@ -249,7 +263,12 @@ function authenticate(url: string, deviceId: string, publicKey: string, key: Key
           socket.send(JSON.stringify({ v: 1, type: "auth", signature: sign(null, deviceProof(deviceId, challenge.nonce, nonce), key).toString("base64") }));
         } else if (frame.type === "ready") {
           if (!verified) throw new HostCliError("cli_host_signature_required");
-          finish(undefined, readySchema.parse(frame));
+          if (ready) throw new HostCliError("cli_auth_invalid");
+          ready = readySchema.parse(frame);
+          if (operation) socket.send(JSON.stringify(operation.frame));
+          else finish(undefined, ready);
+        } else if (ready && operation?.matches(frame)) {
+          finish(undefined, { ...ready, receipt: frame });
         }
       } catch (error) { finish(error instanceof Error ? error : new HostCliError("cli_auth_invalid")); }
     });

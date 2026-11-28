@@ -2262,7 +2262,7 @@ export class HubServer {
         // Gate Pi on includePi=1 and omp on includeOmp=1 so older clients stay compatible.
         const includePi = url.searchParams.get("includePi") === "1";
         const includeOmp = url.searchParams.get("includeOmp") === "1";
-        await reply(200, { ...view, engines: view.engines.filter(engine => (engine.id !== "pi" || includePi) && (engine.id !== "omp" || includeOmp)) }); return;
+        await reply(200, { ...view, engines: view.engines.filter(engine => (engine.id !== "pi" || includePi) && (engine.id !== "omp" || includeOmp) && (engine.id !== "cursor" || url.searchParams.get("includeCursor") === "1")) }); return;
       }
       if (route === "/api/settings/widgets" && ["GET", "PUT"].includes(req.method ?? "")) {
         await requireOwner();
@@ -2890,7 +2890,7 @@ export class HubServer {
           // Gate Pi on includePi=1 and omp on includeOmp=1 independently.
           const includePi = url.searchParams.get("includePi") === "1";
           const includeOmp = url.searchParams.get("includeOmp") === "1";
-          await reply(200, { ...catalog, engines: catalog.engines.filter(engine => (engine.id !== "pi" || includePi) && (engine.id !== "omp" || includeOmp)) });
+          await reply(200, { ...catalog, engines: catalog.engines.filter(engine => (engine.id !== "pi" || includePi) && (engine.id !== "omp" || includeOmp) && (engine.id !== "cursor" || url.searchParams.get("includeCursor") === "1")) });
         }
         else await reply(201, await this.botManager.create(userId, createBotSchema.parse(await this.jsonBody(req)), validateInQueue));
         return;

@@ -5,7 +5,7 @@
 <h3 align="center">开源 ADE + IM：像聊天一样指挥电脑上的 AI 智能体。<br>开发者顺手，普通人也会用；桌面与手机，延续同一段对话。</h3>
 
 <p align="center">
-  Codex · Claude Code · Kimi Code · DeepSeek Harness · Antigravity · Pi · oh-my-pi (omp)
+  Codex · Claude Code · Kimi Code · DeepSeek Harness · Antigravity · Pi · oh-my-pi (omp) · Cursor
 </p>
 
 <p align="center">
@@ -220,6 +220,8 @@ TaroBird 是一款开源、自托管的 ADE（Agentic Development Environment，
 **oh-my-pi（`omp`）原生接入：** [oh-my-pi 引擎接入说明](docs/client/omp-engine.md)，作为独立引擎接入 `omp --mode rpc-ui` 协议（支持 v2 协议协商、`prompt_result` + `session_settled` 轮次边界、三队列 `steer` / `follow_up` / `aside` 及原生子代理任务面板），与 Pi 并存且互不混淆。
 
 <a id="引擎"></a>
+
+**Cursor（源码接入）：** [Cursor 官方 ACP](docs/client/cursor-engine.md) 作为普通 Bot 接入 App 和无桌面 CLI，支持任务流式回复、持久会话、审批、问答、停止及原生模型选择。需在主机安装并登录 Cursor Agent；默认人工批准工具操作，不提供独立 effort 设置。已安装 App 的可用性取决于后续发布。
 
 > [!IMPORTANT]
 > 多数引擎默认使用完全访问权限，可在 Bot 的「权限与批准」中调整。模型、effort 与权限的完整说明见[引擎与权限](docs/details.zh-CN.md#引擎与权限)。

@@ -35,6 +35,7 @@ export interface AppConfig {
   kimiExecutable: string;
   piExecutable: string;
   ompExecutable: string;
+  cursorExecutable?: string;
   antigravityExecutable: string;
 }
 

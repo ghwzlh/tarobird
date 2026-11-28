@@ -1,3 +1,5 @@
+import { CursorAcpAdapter } from "../codex/cursor-acp-adapter.js";
+import { resolveCursorExecutable } from "../runtime/cursor-executable.js";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, readdir, rename, symlink, lstat, writeFile } from "node:fs/promises";
@@ -261,7 +263,7 @@ async function seedIsolatedClaudeConfig(
   ]);
 }
 
-export type EngineType = "codex" | "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp";
+export type EngineType = "codex" | "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "cursor";
 type CodexRuntime = "app-server" | "process";
 type AntigravityRuntime = "print" | "acp";
 
@@ -273,7 +275,7 @@ export async function readInstanceRuntimeConfig(configPath: string): Promise<{
   claudeChrome: boolean;
 }> {
   const parsed = await readValidatedConfigFile(configPath);
-  const engine = parsed.engine === "claude" || parsed.engine === "antigravity" || parsed.engine === "kimi" || parsed.engine === "deepseek" || parsed.engine === "pi" || parsed.engine === "omp"
+  const engine = parsed.engine === "claude" || parsed.engine === "antigravity" || parsed.engine === "kimi" || parsed.engine === "deepseek" || parsed.engine === "pi" || parsed.engine === "omp" || parsed.engine === "cursor"
     ? parsed.engine
     : "codex";
   const approvalMode = resolveApprovalModeForEngine(
@@ -315,7 +317,7 @@ export function resolveEngineRuntime(
   if (engine === "antigravity") {
     return antigravityRuntime === "acp" ? "acp" : "process";
   }
-  if (engine === "kimi") {
+  if (engine === "kimi" || engine === "cursor") {
     return "acp";
   }
   if (engine === "deepseek") {
@@ -478,6 +480,7 @@ export function buildEngineEnvironment(env: EnvSource, transport: BridgeDependen
     ["BRAVE_API_KEY", "BRAVE_API_KEY"],
     ["BRAVE_SEARCH_API_KEY", "BRAVE_SEARCH_API_KEY"],
     ["TAVILY_API_KEY", "TAVILY_API_KEY"],
+    ["CURSOR_EXECUTABLE", "CURSOR_EXECUTABLE"],
     ["HOME", "HOME"],
     ["APPDATA", "APPDATA"],
     ["USERPROFILE", "USERPROFILE"],
@@ -539,6 +542,10 @@ async function createAdapter(
   const childEnv = buildEngineEnvironment(env, options.transport);
   const searchRouting = await resolveSearchRouting(childEnv);
   const nativeSearchMcp = createNativeSearchMcpPlanner(childEnv);
+
+  if (engine === "cursor") {
+    return new CursorAcpAdapter({ command: config.cursorExecutable ?? resolveCursorExecutable(childEnv), workspacePath, configPath, childEnv });
+  }
 
   if (engine === "omp") {
     await mkdir(workspacePath, { recursive: true });

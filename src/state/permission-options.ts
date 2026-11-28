@@ -4,9 +4,9 @@ import { resolveApprovalModeForEngine } from "./approval-mode.js";
 // universal CLI flag: notably Claude Auto and Kimi Auto have opposite meanings.
 export const PERMISSION_CHOICES = ["bypass", "full-auto", "normal", "claude-auto", "claude-accept-edits"] as const;
 export type PermissionChoice = typeof PERMISSION_CHOICES[number];
-export type PermissionEngine = "codex" | "claude" | "kimi" | "deepseek" | "antigravity" | "pi" | "omp";
+export type PermissionEngine = "codex" | "claude" | "kimi" | "deepseek" | "antigravity" | "pi" | "omp" | "cursor";
 export type PermissionOption = { id: PermissionChoice; label: string; description: string };
-export function defaultPermission(engine: PermissionEngine): PermissionChoice { return engine === "kimi" ? "full-auto" : "bypass"; }
+export function defaultPermission(engine: PermissionEngine): PermissionChoice { return engine === "cursor" ? "normal" : engine === "kimi" ? "full-auto" : "bypass"; }
 /** The saved runtime that changes what a choice means: Codex process/app-server, Antigravity print/acp. */
 export function permissionRuntime(engine: PermissionEngine, config: Record<string, unknown>): unknown {
   return engine === "antigravity" ? config.antigravityRuntime : config.codexRuntime;
@@ -14,6 +14,10 @@ export function permissionRuntime(engine: PermissionEngine, config: Record<strin
 export function permissionOptions(engine: PermissionEngine, runtime?: unknown): PermissionOption[] {
   const codexRuntime = engine === "antigravity" ? undefined : runtime;
   switch (engine) {
+    case "cursor": return [
+      { id: "normal", label: "普通审批 · Cursor", description: "在对话中确认 Cursor 原生工具审批；提问和计划仍需回答。不提供系统沙箱。" },
+      { id: "bypass", label: "跳过审批 · Cursor", description: "自动允许 Cursor 原生工具审批；提问和计划仍需回答。不提供系统沙箱。" },
+    ];
     case "pi": return [
       { id: "bypass", label: "原生访问 · Pi", description: "按 Pi 原生方式运行工具；没有系统沙箱。扩展请求确认时仍会询问。" },
       { id: "normal", label: "工具审批 · Pi", description: "由 TaroBird 在写入、执行命令和扩展工具前询问；Pi 本身没有系统沙箱。" },

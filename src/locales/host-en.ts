@@ -1,5 +1,8 @@
 /** English Host/Gateway/Core message catalog (Chinese source key -> English text). */
 export const HOST_EN = {
+  "用法: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|cursor]": "Usage: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|cursor]",
+  "已断开当前 {0} session。下一条消息会新建 session。": "Disconnected the current {0} session. Your next message creates a new session.",
+  "当前没有绑定的 {0} session。": "No {0} session is currently bound.",
   "用法：{0}": "Usage: {0}",
   // src/core/locale.ts
   "已停止。": "Stopped.",

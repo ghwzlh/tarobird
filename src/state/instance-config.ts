@@ -33,7 +33,7 @@ import { EngineConfigError } from "../state/engine-config-error.js";
 import { isExtendedCodexEffort, knownCodexModelSupportsEffort } from "../codex/model-capabilities.js";
 
 export type { EffortLevel };
-export type InstanceEngine = "codex" | "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp";
+export type InstanceEngine = "codex" | "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "cursor";
 
 export const CLAUDE_MODEL_CHOICES = [
   "claude-opus-5-5[1m]",
@@ -62,6 +62,7 @@ export function getEngineEffortValidationError(
   model?: string,
 ): string | undefined {
   if (effort === undefined) return undefined;
+  if (engine === "cursor") return "Cursor does not expose an effort setting through this integration";
   if (engine === "deepseek") return DEEPSEEK_EFFORT_LEVELS.includes(effort) ? undefined : "Unknown DeepSeek Harness effort";
   if (engine === "pi" || engine === "omp") return effort === "ultra" ? `${engine === "omp" ? "omp" : "Pi"} thinking supports off, minimal, low, medium, high, xhigh, or max` : undefined;
   if (effort === "off" || effort === "minimal") return "This engine does not support Pi thinking levels";
@@ -418,12 +419,17 @@ export function applyEngineSelection(
 ): { clearedModel: boolean; enabledFullAuto: boolean } {
   if ((engine === "pi" || engine === "omp") && config.role === "dispatcher") throw new Error(engine === "omp" ? "omp is available for ordinary Bots, not Superagent Bots." : "Pi is available for ordinary Bots, not Superagent Bots.");
   const previousEngine =
-    config.engine === "claude" || config.engine === "codex" || config.engine === "antigravity" || config.engine === "kimi" || config.engine === "deepseek" || config.engine === "pi" || config.engine === "omp"
+    config.engine === "claude" || config.engine === "codex" || config.engine === "antigravity" || config.engine === "kimi" || config.engine === "deepseek" || config.engine === "pi" || config.engine === "omp" || config.engine === "cursor"
       ? config.engine
       : undefined;
   const hadModelOverride = typeof config.model === "string" && config.model.trim().length > 0;
 
+  if (engine === "cursor" && config.role === "dispatcher") throw new Error("Cursor is available for ordinary Bots only");
   config.engine = engine;
+  if (engine === "cursor") {
+    delete config.effort;
+    if (previousEngine !== engine) config.approvalMode = "normal";
+  }
 
   if ((engine === "pi" || engine === "omp") && previousEngine !== engine) {
     // Follow Pi/omp's own default, not another engine's reasoning override.
@@ -505,7 +511,7 @@ export async function readValidatedConfigFile(configPath: string, options: { for
     // Legacy defaults apply only to a readable, valid config. Never salvage an
     // invalid approval value by dropping it and thereby selecting Bypass/YOLO.
     const record = parsed as Record<string, unknown>;
-    if ((record.engine === "pi" || record.engine === "omp") && record.role === "dispatcher") throw new EngineConfigError();
+    if ((record.engine === "pi" || record.engine === "omp" || record.engine === "cursor") && record.role === "dispatcher") throw new EngineConfigError();
     for (const key of ["engine", "approvalMode", "claudePermissionMode", "kimiAutoNeverAskAcknowledged", "codexRuntime", "antigravityRuntime"] as const) {
       if (!ConfigFileSchema.shape[key].safeParse(record[key]).success) throw new EngineConfigError();
     }
@@ -555,7 +561,7 @@ export async function loadInstanceConfig(stateDir: string): Promise<InstanceConf
 
   const effort = VALID_EFFORT_LEVELS.includes(config.effort as EffortLevel) ? config.effort as EffortLevel : undefined;
   return {
-    engine: config.engine === "claude" || config.engine === "antigravity" || config.engine === "kimi" || config.engine === "deepseek" || config.engine === "pi" || config.engine === "omp" ? config.engine : "codex",
+    engine: config.engine === "claude" || config.engine === "antigravity" || config.engine === "kimi" || config.engine === "deepseek" || config.engine === "pi" || config.engine === "omp" || config.engine === "cursor" ? config.engine : "codex",
     ...(config.role === "dispatcher" ? { role: "dispatcher" as const } : {}),
     claudeChrome: config.claudeChrome === true,
     ...(config.antigravityRuntime === "acp" ? { antigravityRuntime: "acp" as const } : {}),
@@ -665,7 +671,7 @@ export async function updateInstanceApprovalMode(
     const engine: InstanceEngine = config.engine === "claude"
       || config.engine === "antigravity"
       || config.engine === "kimi"
-      || config.engine === "deepseek" || config.engine === "pi" || config.engine === "omp"
+      || config.engine === "deepseek" || config.engine === "pi" || config.engine === "omp" || config.engine === "cursor"
       ? config.engine
       : "codex";
     config.approvalMode = approvalMode;

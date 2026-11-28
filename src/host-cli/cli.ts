@@ -17,6 +17,7 @@ import { runBotMessagesCommand } from "./bot-messages.js";
 import { allowedEnginesOption, runTicketsCommand } from "./tickets.js";
 import { runAttachmentsCommand } from "./attachments.js";
 import { runMessagesCommand } from "./messages.js";
+import { runChatCommand } from "./chat.js";
 import { parseArgs } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { lstat, open, unlink, writeFile } from "node:fs/promises";
@@ -169,6 +170,10 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   tickets engine-reset ENGINE                 清除某个引擎的冷却或“需要登录”标记
   tickets settings [--bot DISPATCHER] [--dispatch-mode ask|auto] [--max-concurrent N] [--allow ENGINE,ENGINE|all] [--host HOST_ID --allowed on|off]
   messages list CONVERSATION [--before ID]  查看自己的消息，每页 50 条
+  chat send CONVERSATION --text TEXT | --text-file FILE [--request-id ID]
+    以主人身份发送任务或 /resume、/stop、/approve、/deny；结果未知时用原编号和内容核对。
+  chat answer CONVERSATION --message MESSAGE --action ACTION [--from VALUES.json] [--request-id ID]
+    用 messages list 取得卡片 actionId 和字段名；与 App 使用相同审批、提问和计划授权。
   messages delete CONVERSATION --ids ID,ID --yes  删除自己的记录并同步自己的设备
   messages clear CONVERSATION [--through ID --yes | --yes]   清理自己的 App 记录，保留模型会话；不加 --yes 仅预览
   workbench targets CONVERSATION [--context-message ID] [--json]
@@ -298,7 +303,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
 Google 文档工具：tarobot gdocs --help（导入 OAuth 配置、授权、查看状态及创建/更新文档）
 通用选项：--state-dir PATH（显式选择独立主机） --json --help
 默认与桌面版共用数据目录；不会自动合并旧 ~/.cctb/hub。
-引擎：codex、claude、antigravity、kimi、deepseek、pi、omp；须在此主机同一用户下安装并登录。
+引擎：codex、claude、antigravity、kimi、deepseek、pi、omp、cursor；须在此主机同一用户下安装并登录。
 跨网络使用现有 VPS 中转或 Tailscale；pair --routes 只分享已配置线路，不部署中转。
 手机配对不等于主机加入组网；network 命令保留签名审批与独立手机归属。
 多网卡配对需用 --address 选择地址；Tailscale 双栈默认使用唯一 IPv4，可显式选择 IPv6。
@@ -362,7 +367,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
   if (command === "network" && !v.help && !["local", "select-lan", "status", "inspect", "recover", "create", "offer", "routes", "propose", "admit", "join", "reinstate", "leave", "remove"].includes(sub ?? "")) throw new Error("未知 network 命令。请执行 tarobot network --help。");
   if (v.help || !command || command === "help") { console.log(HOST_CLI_HELP); return; }
   if (extra.length) throw new Error("多余的位置参数。请执行 tarobot --help。");
-  const commands = ["history", "attachments", "screens", "cloudflare", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
+  const commands = ["history", "attachments", "screens", "cloudflare", "workbench", "init", "run", "start", "stop", "restart", "status", "logs", "doctor", "enroll", "name", "drain", "drain-cancel", "service", "bots", "queue", "side", "tasks", "steer", "changes", "bus", "groups", "messages", "chat", "tickets", "widgets", "engines", "folders", "conversations", "devices", "pair", "network", "update", "backups", "backup", "restore", "directory", "integrations"];
   if (!commands.includes(command)) throw new Error(`未知命令：${command}。请执行 tarobot --help。`);
   const allowed: Record<string, string[]> = {
     history: ["bot", "anchor", "message", "cursor", "revision", "request-id", "title", "action"],
@@ -379,6 +384,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     conversations: ["host", "bot", "source-bot", "ids", "yes", "folder", "new-folder", "unfiled", "revision", "request-id", "model", "thinking", "session", "enabled", "global", "engine", "title", "workspace"],
     widgets: ["html-file", "report-file", "title", "summary", "request-id", "enabled", "revision"],
     messages: ["ids", "before", "through", "yes", "to", "source-bot", "text-file", "file", "new-conversation", "message", "timeout", "out", "request-id", "from", "bot", "context-message", "cross-host", "delivery", "enabled"],
+    chat: ["text", "text-file", "message", "action", "from", "request-id"],
     queue: ["bot", "message", "before", "last", "text", "text-file", "revision", "request-id"],
     tasks: ["bot", "task", "token", "yes", "request-id"],
     attachments: ["conversation", "ids", "sort", "offset", "yes"],
@@ -413,6 +419,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
   }
   const positionalLimit: Record<string, number> = { history: 3, screens: 3, cloudflare: 3, workbench: 3, engines: 2, backups: 2, integrations: 3, directory: 2, name: 2, bots: 3, queue: 3, tasks: 3, steer: 3, side: 3, changes: 3, bus: 3, groups: 3, messages: 3, tickets: 3, widgets: 3, folders: 3, conversations: 2, devices: 3, service: 2, network: 3, update: 3, backup: 2, restore: 2 };
   if (command === "conversations" && (sub === "pi-session" || sub === "pin")) positionalLimit.conversations = 3;
+  positionalLimit.chat = 3;
   if (command === "bus" && ["list", "create", "prepare"].includes(sub ?? "")) positionalLimit.bus = 2;
   if (command === "bots" && ["list", "catalog", "create"].includes(sub ?? "") || command === "devices" && ["list", "pending", "invites"].includes(sub ?? "") || command === "network" && !["remove", "reinstate"].includes(sub ?? "") || command === "update" && sub !== "apply") positionalLimit[command] = 2;
   if (p.length > (positionalLimit[command] ?? 1)) throw new Error("此命令不接受额外的位置参数。请执行 tarobot --help。");
@@ -926,6 +933,10 @@ export async function runHostCli(argv: string[]): Promise<void> {
       await output(await runConversationsCommand(management.client, sub, { ids: v.ids, yes: v.yes, folder: v.folder, unfiled: v.unfiled, newFolder: v["new-folder"], revision: v.revision, requestId: v["request-id"] }, id => console.error(`批量操作编号：${id}。结果不确定时保留原编号和参数核对，勿换编号重复提交。`))); return;
     }
     if (command === "folders") { await output(await runFoldersCommand(management.client, sub, argument, { enabled: v.enabled, revision: v.revision, unfiled: v.unfiled })); return; }
+    if (command === "chat") {
+      await output(await runChatCommand(management.client, sub, argument, { text: v.text, textFile: v["text-file"], message: v.message, action: v.action, from: v.from, requestId: v["request-id"] }, id => console.error(`聊天操作编号：${id}。结果未知时保留原编号和内容核对。`)));
+      return;
+    }
     if (command === "messages") { await output(await runMessagesCommand(management.client, sub, argument, { ids: v.ids, before: v.before, through: v.through, yes: v.yes }, id => console.error(`清理范围编号：${id}。未确认完成时用同一 --through ${id} --yes 继续。`))); return; }
     if (command === "steer") {
       const result = await runSteeringCommand(management.client, sub, argument, { mode: v.mode, message: v.message, bot: v.bot, target: v.target, text: v.text, "request-id": v["request-id"] }, id => console.error(steeringReceiptHint(sub, id)));

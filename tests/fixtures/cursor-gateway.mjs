@@ -1,0 +1,26 @@
+// Full shared Host runtime against a disposable ACP peer; no owner data/API.
+import { register } from "tsx/esm/api";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+register();
+const { CursorAcpAdapter } = await import("../../src/codex/cursor-acp-adapter.ts");
+const { Bridge } = await import("../../src/runtime/bridge.ts");
+const { SessionManager } = await import("../../src/runtime/session-manager.ts");
+const { SessionStore } = await import("../../src/state/session-store.ts");
+const { attachGateway } = await import("../../src/gateway/service.ts");
+const { createCoreServiceRuntime } = await import("../../src/core/runtime.ts");
+const args = process.argv.slice(2), arg = name => args[args.indexOf(name) + 1];
+const stateDir = arg("--state-dir"), botId = arg("--bot-id");
+const config = JSON.parse(await readFile(path.join(stateDir, "config.json"), "utf8"));
+const peer = fileURLToPath(new URL("./cursor-acp.mjs", import.meta.url));
+const adapter = new CursorAcpAdapter({ command: "fixture", configPath: path.join(stateDir, "config.json"), workspacePath: config.workspacePath ?? path.join(stateDir, "workspace"), cancelTimeoutMs: 100, spawn: (_command, argv, options) => spawn(process.execPath, [peer, ...argv], options) });
+const sessions = new SessionStore(path.join(stateDir, "session.json"));
+const access = { load: async () => ({ multiChat: true, policy: "allowlist", allowlist: [], pairedUsers: [], pendingPairs: [] }), issuePairingCode: async () => { throw new Error("unused"); } };
+const bridge = new Bridge(access, new SessionManager(sessions, adapter), adapter);
+const gateway = await attachGateway({ stateDir, botId, engine: "cursor", model: config.model, url: arg("--hub-url"), secret: (await readFile(path.join(stateDir, "gateway.key"), "utf8")).trim(), bridge, runtime: createCoreServiceRuntime() });
+let stopping;
+const stop = () => stopping ??= (async () => { await adapter.destroy(); await gateway.disconnect(); process.exit(0); })();
+process.on("SIGTERM", stop); process.on("disconnect", stop);
+process.on("message", message => { if (message.type === "shutdown.now" || message.type === "drain.whenIdle") void stop(); });

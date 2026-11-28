@@ -1,3 +1,4 @@
+import { discoverCursorModels } from "./cursor-model-discovery.js";
 import path from "node:path";
 import { CODEX_MODEL_CHOICES } from "../codex/model-capabilities.js";
 import { antigravityEffortChoices, discoverAntigravityModels } from "../codex/antigravity-models.js";
@@ -12,6 +13,7 @@ import { discoverDeepSeekModels } from "./deepseek-model-discovery.js";
 import { findDeepSeekModel } from "../codex/deepseek-models.js";
 
 export function modelEffortChoices(engine: InstanceEngine, model: string, discovered: ModelSettings["choices"] = []): ModelSettings["customEfforts"] {
+  if (engine === "cursor") return [""];
   if (engine === "deepseek") return findDeepSeekModel(discovered, model)?.efforts ?? [""];
   if (engine === "kimi" || engine === "claude" || engine === "codex" || engine === "pi" || engine === "omp") {
     const known = discovered.find(choice => choice.id === model);
@@ -45,6 +47,7 @@ export async function readModelCatalog(engine: InstanceEngine, env = process.env
 /** The same read, saying whether the engine answered or its fallback stands. */
 export async function readModelCatalogAnswer(engine: InstanceEngine, env = process.env, cwd?: string, fresh = false, options: ModelCatalogOptions = {}): Promise<ModelCatalogRead> {
   const reread = options.reread ?? false;
+  if (engine === "cursor") return discoverCursorModels(env, cwd);
   if (engine === "deepseek") {
     const catalogHome = options.deepseekCatalogHome ?? (env.TAROBOT_HOST_DIR?.trim() ? deepseekCatalogHome(env.TAROBOT_HOST_DIR.trim()) : undefined);
     const result = await discoverDeepSeekModels(env, cwd, fresh, catalogHome ? { catalogHome } : {}), selected = result.models.find(model => model.id === result.defaultModel);
@@ -95,7 +98,7 @@ async function legacyModelCatalog(engine: InstanceEngine, env: NodeJS.ProcessEnv
 /** What an engine offers when its catalog cannot be read in time: the same
  * choices an unanswered read yields, never another engine's or an invented list. */
 export function fallbackModelCatalog(engine: InstanceEngine): ModelCatalogRead {
-  if (engine === "deepseek" || engine === "pi" || engine === "omp") return { choices: [{ id: "", efforts: [""] }], status: "unavailable", answered: false };
+  if (engine === "deepseek" || engine === "pi" || engine === "omp" || engine === "cursor") return { choices: [{ id: "", efforts: [""] }], status: "unavailable", answered: false };
   if (engine === "codex" || engine === "claude") return { choices: ["", ...(engine === "codex" ? CODEX_MODEL_CHOICES : CLAUDE_MODEL_CHOICES)].map(id => ({ id, efforts: modelEffortChoices(engine, id) })), answered: false };
   return { choices: [{ id: "", efforts: engine === "kimi" ? modelEffortChoices(engine, "") : [""] }], answered: false };
 }

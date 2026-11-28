@@ -58,6 +58,7 @@ export function engineStateFiles(engine: InstanceEngine, env: NodeJS.ProcessEnv,
       let dsh: string; try { dsh = resolveDeepSeekHome(env); } catch { return []; }
       return within(dsh, ["cordis.patch.yml", "settings.yaml", ".credentials.yaml", "profiles/web/cordis.patch.yml", "profiles/web/package.json"]);
     }
+    case "cursor": return within(path.join(home, ".cursor"), ["cli-config.json", "mcp.json"]);
     case "kimi": return [];
   }
 }

@@ -19,6 +19,7 @@ export function resolveApprovalModeForEngine(
   kimiAutoNeverAskAcknowledged: unknown = false,
 ): ApprovalMode {
   const mode = normalizeApprovalMode(value);
+  if (engine === "cursor") return mode === "bypass" ? "bypass" : "normal";
   // Pi and omp have no workspace sandbox. A legacy "full-auto" selection must not
   // silently turn into unattended unrestricted execution.
   if (engine === "pi" || engine === "omp") return mode === "full-auto" ? "normal" : mode ?? DEFAULT_APPROVAL_MODE;

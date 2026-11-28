@@ -103,7 +103,7 @@ export function renderCoreStatusCard(input: {
 }
 
 export function renderCoreResumeScanCard(input: {
-  kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp";
+  kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "cursor";
   sessions: ScannedSession[];
   locale: Locale;
   conversationKey: string;
@@ -194,7 +194,7 @@ function statusLabels(locale: Locale): { title: string; config: string; resume: 
   };
 }
 
-function resumeLabels(locale: Locale, kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp"): {
+function resumeLabels(locale: Locale, kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "cursor"): {
   title: string;
   hint: string;
   empty: string;
@@ -212,9 +212,9 @@ function resumeLabels(locale: Locale, kind: "claude" | "antigravity" | "kimi" | 
     : kind === "kimi" ? "没有找到 Kimi session。"
     : "最近 1 小时内没有找到本地 session。";
   return {
-    title: hostT(locale, titleKey),
+    title: kind === "cursor" ? (locale === "zh" ? "恢复 Cursor 会话" : "Resume Cursor session") : hostT(locale, titleKey),
     hint: hostT(locale, "选择一个历史会话，当前飞书会话会绑定到这段上下文。"),
-    empty: hostT(locale, emptyKey),
+    empty: kind === "cursor" ? (locale === "zh" ? "没有找到此工作区的 Cursor 会话。" : "No Cursor sessions found in this workspace.") : hostT(locale, emptyKey),
     resumeButton: hostT(locale, kind === "antigravity" ? "绑定此 conversation" : "恢复此会话"),
     workspaceUnknown: hostT(locale, "未知"),
   };

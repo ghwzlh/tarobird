@@ -2,6 +2,7 @@ import type { BotCatalog, CreateBotInput } from "../../src/client-protocol/bots.
 
 export const NEW_BOT_ENGINE_LABELS: Record<CreateBotInput["engine"], string> = {
   codex: "Codex",
+  cursor: "Cursor",
   claude: "Claude Code",
   antigravity: "Antigravity",
   kimi: "Kimi",

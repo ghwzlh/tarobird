@@ -93,7 +93,7 @@ const goalPursuitCompletions = new WeakMap<CoreServiceRuntime, Map<string, Promi
 const goalCommandLocks = new WeakMap<CoreServiceRuntime, Map<string, Promise<unknown>>>();
 
 const VALID_LARK_EFFORT_LEVELS: EffortLevel[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
-const LARK_ENGINE_CHOICES: InstanceEngine[] = ["claude", "codex", "kimi", "deepseek", "antigravity", "pi", "omp"];
+const LARK_ENGINE_CHOICES: InstanceEngine[] = ["claude", "codex", "kimi", "deepseek", "antigravity", "pi", "omp", "cursor"];
 
 type RequestCoreApproval = (input: {
   channel: CoreChannelLike;
@@ -288,7 +288,7 @@ export async function handleCoreSimpleCommand(
     // cannot enforce dollar budgets. Surface relevant gaps instead of implying
     // that the usage card or configured budget is complete.
     const usageCfg = await loadInstanceConfig(input.stateDir);
-    if (usageCfg.engine === "kimi" || usageCfg.engine === "deepseek") {
+    if (usageCfg.engine === "kimi" || usageCfg.engine === "deepseek" || usageCfg.engine === "cursor") {
       usageNote = renderCoreEngineUsageNote(usageCfg.engine, commandLocale, usageCfg.budgetUsd !== undefined);
     } else if (usageCfg.engine !== "claude" && (channelProfile() === "gateway" || usageCfg.budgetUsd !== undefined)) {
       usageNote = renderCoreEngineUsageNote(usageCfg.engine, commandLocale, usageCfg.budgetUsd !== undefined);
@@ -590,6 +590,12 @@ async function handleCoreSessionCommand(
           };
         })
       : undefined,
+    scanRecentCursorSessions: input.bridge.listExternalSessions
+      ? async () => (await input.bridge.listExternalSessions!({ ...(effectiveWorkspace ? { cwd: effectiveWorkspace } : {}), limit: 20 })).map(session => ({
+          sessionId: session.sessionId, dirName: session.sessionId, workspacePath: session.cwd,
+          modifiedAt: new Date(session.updatedAt ?? 0), displayName: session.title || session.sessionId,
+        }))
+      : undefined,
     sendResumeScanResult: async ({ kind, visibleSessions }) => {
       await sendCoreCardWithFallback({
         channel: input.channel,
@@ -611,7 +617,7 @@ async function handleCoreSessionCommand(
 }
 
 function renderCoreResumeFallback(
-  kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp",
+  kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "cursor",
   sessions: ScannedSession[],
   locale: Locale,
 ): string {
@@ -1478,7 +1484,7 @@ async function renderCoreStatusMessage(
     // Kimi omits usage entirely and DeepSeek omits dollar cost. Show those
     // telemetry limits even without a budget so status never implies complete
     // accounting; other non-Claude engines need the warning only when a cap exists.
-    ...(cfg.engine === "kimi" || cfg.engine === "deepseek"
+    ...(cfg.engine === "kimi" || cfg.engine === "deepseek" || cfg.engine === "cursor"
       ? [renderCoreEngineUsageNote(cfg.engine, locale, cfg.budgetUsd !== undefined)]
       : cfg.budgetUsd !== undefined && cfg.engine !== "claude"
         ? [renderCoreEngineUsageNote(cfg.engine, locale, true)]
@@ -1500,6 +1506,7 @@ async function renderCoreStatusMessage(
     ...(cfg.engine === "deepseek" && currentSession ? [hostT(locale, "当前 DeepSeek Harness session：{0}", currentSession.codexSessionId)] : []),
     ...(cfg.engine === "pi" && currentSession ? [hostT(locale, "当前 Pi session：{0}", currentSession.codexSessionId)] : []),
     ...(cfg.engine === "omp" && currentSession ? [hostT(locale, "当前 omp session：{0}", currentSession.codexSessionId)] : []),
+    ...(cfg.engine === "cursor" && currentSession ? [isChineseLocale(locale) ? `当前 Cursor session：${currentSession.codexSessionId}` : `Current Cursor session: ${currentSession.codexSessionId}`] : []),
     ...workflowLines,
     hostT(locale, activeRun ? "当前运行：是" : "当前运行：否"),
     hostT(locale, "待处理审批：{0}", runtime.pendingApprovals.size),
@@ -1512,6 +1519,11 @@ async function renderCoreStatusMessage(
  * trip there — pretending otherwise would be a false safety net.
  */
 function renderCoreEngineUsageNote(engine: InstanceConfig["engine"], locale: Locale, budgetConfigured: boolean): string {
+  if (engine === "cursor") {
+    return isChineseLocale(locale)
+      ? "注意：Cursor ACP 尚未接入结构化 token、费用和额度读数，主机预算无法追踪或限制 Cursor 任务。"
+      : "Note: Cursor ACP token, cost and quota telemetry is unavailable; host budgets cannot track or limit Cursor tasks.";
+  }
   if (engine === "pi") {
     return hostT(locale, "Pi 会记录提供商返回的用量和费用，费用可能为估算值；主机预算检查不等于原生单轮费用上限。");
   }
@@ -1610,6 +1622,9 @@ function isSingleTokenCoreModelName(model: string): boolean {
 
 function renderCoreModelSelectionMessage(cfg: InstanceConfig, locale: Locale): string {
   const current = cfg.model ?? "default";
+  if (cfg.engine === "cursor") return isChineseLocale(locale)
+    ? "当前 Cursor 模型: " + current + "\n用 /model <id> 选择 agent --list-models 列出的模型；/model off 跟随引擎默认。"
+    : "Current Cursor model: " + current + "\nUse /model <id> from agent --list-models; /model off follows the engine default.";
   if (cfg.engine === "claude") {
     return hostT(
       locale,
@@ -1670,6 +1685,15 @@ async function handleCoreModelCommand(
   model: string,
   locale: Locale,
 ): Promise<string> {
+  if (cfg.engine === "cursor") {
+    const before = await modelSettings(stateDir, "cursor", 0);
+    if (!before.ok) return before.error;
+    if (!model) return [renderCoreModelSelectionMessage(cfg, locale), ...before.settings.choices.filter(choice => choice.id).map(choice => "/model " + choice.id)].join("\n");
+    const selected = ["off", "default"].includes(model) ? "" : model;
+    const result = await modelSettings(stateDir, "cursor", 0, { revision: before.settings.revision, model: selected, effort: "" });
+    if (!result.ok) return result.error;
+    return result.settings.model ? hostT(locale, "模型已设为 `{0}`。", result.settings.model) : hostT(locale, "模型已恢复默认。");
+  }
   if (cfg.engine === "deepseek") {
     const before = await modelSettings(stateDir, "deepseek", 0);
     if (!before.ok) return deepSeekSettingsError(before.error, locale);
@@ -1729,6 +1753,7 @@ async function handleCoreEffortCommand(
   level: string,
   locale: Locale,
 ): Promise<string> {
+  if (cfg.engine === "cursor" && level && level !== "default") return "Cursor ACP does not expose a separate effort setting; select a model instead.";
   // Pi has a per-conversation level (/thinking) besides this Bot-wide default, so its replies name the scope.
   if (!level) {
     if (cfg.engine === "pi") {
@@ -1980,15 +2005,18 @@ async function handleCoreEngineCommand(
       locale,
       "当前引擎：{0}\n用 /engine <名称> 选择引擎：\n{1}\n{2}",
       cfg.engine,
-      LARK_ENGINE_CHOICES.filter(choice => (choice !== "pi" && choice !== "omp") || cfg.role !== "dispatcher").map((choice) => `/engine ${choice}`).join("\n"),
+      LARK_ENGINE_CHOICES.filter(choice => (choice !== "pi" && choice !== "omp" && choice !== "cursor") || cfg.role !== "dispatcher").map((choice) => `/engine ${choice}`).join("\n"),
       restartNote,
     );
   }
   if (invalid || !LARK_ENGINE_CHOICES.includes(engine as InstanceEngine)) {
-    return hostT(locale, "用法: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp]");
+    return hostT(locale, "用法: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|cursor]");
   }
 
   const selectedEngine = engine as InstanceEngine;
+  if (selectedEngine === "cursor" && cfg.role === "dispatcher") {
+    return isChineseLocale(locale) ? "Cursor 仅用于普通 Bot，不支持幕僚长。" : "Cursor is available for ordinary Bots only.";
+  }
   if ((selectedEngine === "pi" || selectedEngine === "omp") && cfg.role === "dispatcher") {
     return selectedEngine === "omp"
       ? (!isChineseLocale(locale) ? "omp is available for ordinary Bots, not Superagent Bots." : "omp 仅用于普通 Bot，不支持幕僚长。")
@@ -2049,6 +2077,9 @@ async function handleCoreYoloCommand(stateDir: string, action: string, locale: L
     return hostT(locale, "当前 YOLO: {0}", hostT(locale, labelKey));
   }
   if (action === "on") {
+    if (cfg.engine === "cursor") {
+      return isChineseLocale(locale) ? "Cursor ACP 不提供带沙箱的 full-auto，权限未更改。用 /yolo off 保持人工审批，或 /yolo unsafe 自动允许工具审批。" : "Cursor ACP does not provide sandboxed full-auto. Permissions are unchanged. Use /yolo off for manual approvals or /yolo unsafe to allow tool requests automatically.";
+    }
     if (cfg.engine === "pi") {
       return hostT(locale, "Pi 不提供带沙箱的 full-auto，权限未更改。普通审批请用 /yolo off；跳过审批请用 /yolo unsafe，这不会提供 OS 沙箱。");
     }
@@ -2202,6 +2233,13 @@ async function applyCoreGoalCommand(
     // Pi has no goal mode and its adapter has no structured goal API. Without this the command either
     // threw or opened a run card that failed with a generic error.
     await sendCoreCommandMarkdown(input, normalized, "/goal", hostT(locale, "Pi 没有 /goal 目标模式，本次没有启动任何任务，也没有改动目标。请直接发送任务；需要目标模式时请切换到 Codex、Claude 或 DeepSeek。"));
+    return true;
+  }
+
+  if (cfg.engine === "cursor") {
+    await sendCoreCommandMarkdown(input, normalized, "/goal", isChineseLocale(locale)
+      ? "Cursor ACP 未接入 /goal 目标模式，本次未启动任务。请直接发送任务。"
+      : "Cursor ACP does not expose goal mode here. No task was started; send a task directly.");
     return true;
   }
 

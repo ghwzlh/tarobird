@@ -1,5 +1,17 @@
 # Entrypoint Map
 
+[Cursor official ACP](client/cursor-engine.md) connects ordinary Bots through
+`src/codex/cursor-acp-adapter.ts` and its bounded stdio client. App and CLI share
+Bot APIs, Core/Bridge session binding, streaming, approval cards and cancellation.
+`src/host-cli/chat.ts` sends owner messages and card answers over the same signed
+App protocol; it does not create a second task executor. Cursor discovery, model
+catalogs and process launch live under `src/runtime/cursor-*.ts`.
+`tests/cursor-*.test.ts`, `tests/host-cli-chat.test.ts`, shared command/resume
+regressions and `client/e2e/cursor-engine.spec.ts` cover the affected flows.
+`cursor-state-v1` prevents managed-runtime downgrades from ignoring saved Cursor
+paths/environment. Native Agent, fixture browser and installed-device evidence
+remain separate; see the guide for supported controls and verification limits.
+
 [Pi native engine](client/pi-engine.md) maps the native RPC adapter, shared
 discovery, provider/model selection, session controls and permission bridge.
 Pi is available for ordinary Bots, not Superagent creation or conversion.

@@ -79,7 +79,7 @@ const RESUME_SCAN_TTL_MS = 10 * 60 * 1000;
 const ANTIGRAVITY_CONVERSATION_ID_PATTERN =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-type PendingResumeScanKind = "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp";
+type PendingResumeScanKind = "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp" | "cursor";
 
 const pendingResumeScans = new Map<string, {
   kind: PendingResumeScanKind;
@@ -231,10 +231,11 @@ interface LocalSessionCommandInput {
   scanRecentDeepSeekSessions?: () => Promise<ScannedSession[]>;
   scanRecentPiSessions?: () => Promise<ScannedSession[]>;
   scanRecentOmpSessions?: () => Promise<ScannedSession[]>;
+  scanRecentCursorSessions?: () => Promise<ScannedSession[]>;
   formatSessionListMessage?: (sessions: ScannedSession[], locale: Locale) => string;
   formatAntigravityConversationListMessage?: (sessions: ScannedSession[], locale: Locale) => string;
   sendResumeScanResult?: (input: {
-    kind: "claude" | "antigravity" | "kimi" | "deepseek" | "pi" | "omp";
+    kind: PendingResumeScanKind;
     sessions: ScannedSession[];
     visibleSessions: ScannedSession[];
     locale: Locale;
@@ -266,6 +267,7 @@ async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput
     scanRecentDeepSeekSessions,
     scanRecentPiSessions,
     scanRecentOmpSessions,
+    scanRecentCursorSessions,
     formatSessionListMessage = formatSessionList,
     formatAntigravityConversationListMessage = formatAntigravityConversationList,
     sendResumeScanResult,
@@ -312,11 +314,11 @@ async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput
 
   const resumeCmd = parseResumeCommand(normalized.text);
   if (resumeCmd) {
-    if (cfg.engine === "kimi" || cfg.engine === "deepseek" || cfg.engine === "pi" || cfg.engine === "omp") {
+    if (cfg.engine === "kimi" || cfg.engine === "deepseek" || cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "cursor") {
       const isDeepSeek = cfg.engine === "deepseek";
       const scanKind = cfg.engine;
-      const engineName = cfg.engine === "omp" ? "omp" : cfg.engine === "pi" ? "Pi" : isDeepSeek ? "DeepSeek Harness" : "Kimi";
-      const scanRecentHarnessSessions = cfg.engine === "omp" ? scanRecentOmpSessions : cfg.engine === "pi" ? scanRecentPiSessions : isDeepSeek ? scanRecentDeepSeekSessions : scanRecentKimiSessions;
+      const engineName = cfg.engine === "cursor" ? "Cursor" : cfg.engine === "omp" ? "omp" : cfg.engine === "pi" ? "Pi" : isDeepSeek ? "DeepSeek Harness" : "Kimi";
+      const scanRecentHarnessSessions = cfg.engine === "cursor" ? scanRecentCursorSessions : cfg.engine === "omp" ? scanRecentOmpSessions : cfg.engine === "pi" ? scanRecentPiSessions : isDeepSeek ? scanRecentDeepSeekSessions : scanRecentKimiSessions;
       if (resumeCmd.kind === "scan") {
         if (!scanRecentHarnessSessions) {
           const msg = hostT(locale, "当前 {0} runtime 未提供 session 列表。", engineName);
@@ -800,7 +802,7 @@ async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput
 
       detachMessage = hostT(locale, "已断开恢复的 session，回到 bot 默认工作区。");
       await context.api.sendMessage(normalized.chatId, detachMessage);
-    } else if (cfg.engine === "codex" || cfg.engine === "antigravity" || cfg.engine === "kimi" || cfg.engine === "deepseek" || cfg.engine === "pi" || cfg.engine === "omp") {
+    } else if (cfg.engine === "codex" || cfg.engine === "antigravity" || cfg.engine === "kimi" || cfg.engine === "deepseek" || cfg.engine === "pi" || cfg.engine === "omp" || cfg.engine === "cursor") {
       const removed = await removeSessionForConversation(sessionStore, normalized);
       if (cfg.engine === "codex") {
         detachMessage = hostT(locale, removed ? "已断开当前 Codex thread。下一条消息会新建 thread。" : "当前没有绑定的 Codex thread。");
@@ -810,6 +812,8 @@ async function handleLocalSessionCommandUnlocked(input: LocalSessionCommandInput
         detachMessage = hostT(locale, removed ? "已断开当前 Kimi session。下一条消息会新建 session。" : "当前没有绑定的 Kimi session。");
       } else if (cfg.engine === "pi") {
         detachMessage = hostT(locale, removed ? "已断开当前 Pi 会话。下一条消息会新建会话。" : "当前没有绑定的 Pi 会话。");
+      } else if (cfg.engine === "cursor") {
+        detachMessage = hostT(locale, removed ? "已断开当前 {0} session。下一条消息会新建 session。" : "当前没有绑定的 {0} session。", "Cursor");
       } else if (cfg.engine === "omp") {
         detachMessage = hostT(locale, removed ? "已断开当前 omp 会话。下一条消息会新建会话。" : "当前没有绑定的 omp 会话。");
       } else {

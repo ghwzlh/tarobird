@@ -778,7 +778,24 @@ it("rejects an old runtime before rollback can strip persisted extra environment
 });
 
 const piEnvironmentKeys = ["PI_EXECUTABLE", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"] as const;
-const piStateCapabilities = ["service-extra-environment-v1", "pi-state-v1", "omp-state-v1"];
+const piStateCapabilities = ["service-extra-environment-v1", "pi-state-v1", "omp-state-v1", "cursor-state-v1"];
+
+it.each(["path", "environment"])("fences Cursor %s state before selecting a pre-Cursor runtime", async kind => {
+  const f = await fixture("linux");
+  await writeFile(path.join(f.root, "package/package.json"), JSON.stringify({ tarobotHostCapabilities: piStateCapabilities }));
+  if (kind === "path") await writeFile(path.join(f.directory, "engine-settings.json"), JSON.stringify({ format: 1, revision: "fixture", paths: { cursor: process.execPath }, receipts: [] }), { mode: 0o600 });
+  else f.options.env = { PATH: "/usr/bin", CURSOR_EXECUTABLE: process.execPath };
+  await installManagedService(f.directory, f.entrypoint, f.options);
+  await managedServiceCommand("stop", f.directory, undefined, f.options);
+  const old = await packageFixture(path.join(f.root, "pre-cursor"));
+  await writeFile(path.join(f.root, "pre-cursor/package.json"), JSON.stringify({ tarobotHostCapabilities: piStateCapabilities.filter(value => value !== "cursor-state-v1") }));
+  const before = await readFile(path.join(f.directory, "host-service.json")), count = f.calls.length;
+  await expect(assertManagedServiceRuntimeCompatible(f.directory, { entrypoint: old }, f.options)).rejects.toThrow("host_service_runtime_cursor_state_incompatible");
+  f.options.resolveRuntime = async () => ({ entrypoint: old, executable: process.execPath, revisionId: "old" });
+  await expect(managedServiceCommand("start", f.directory, undefined, f.options)).rejects.toThrow("host_service_runtime_cursor_state_incompatible");
+  expect(await readFile(path.join(f.directory, "host-service.json"))).toEqual(before);
+  expect(f.calls).toHaveLength(count);
+});
 
 it.each(process.platform === "win32" ? ["json", "directory"] : ["json", "directory", "permissions"])("keeps a Pi-capable service available for repairing unreadable engine settings: %s", async problem => {
   const f = await fixture("linux");

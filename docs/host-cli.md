@@ -5,7 +5,7 @@ TaroBot can run as a headless host. You can close its desktop window and use a p
 ## 引擎程序路径
 
 App 的「设置 → 引擎程序」和「新建 Bot → 找不到引擎？检查 CLI 路径」
-可查看所选主机的检测结果，并为五种引擎手动填写程序的完整路径。
+可查看所选主机的检测结果，并为各引擎手动填写程序的完整路径。
 手机中填写的也是主机上的路径；检测成功不等于已登录引擎。
 
 无桌面主机使用相同的 owner API：
@@ -17,7 +17,7 @@ tarobird engines reset --engine codex --revision REV --json
 ```
 
 `REV` 使用刚读取的 `revision`。支持 `codex`、`claude`、`antigravity`、
-`kimi`、`deepseek`；Windows 可以填写 `.exe` 或 `.cmd` 的绝对路径。
+`kimi`、`deepseek`、`pi`、`omp`、`cursor`；Windows 可以填写 `.exe`、`.cmd` 或受支持的 `.ps1` 绝对路径。
 路径中有空格时用终端引号包住参数，但不要把引号本身保存为路径。
 手动路径优先于主机的 `CODEX_EXECUTABLE` 等变量；reset 只清除此项设置，
 恢复到环境变量或自动检测。设置不会修改登录信息；保存接口只检查文件，不启动或重启 Bot。
@@ -314,7 +314,7 @@ tarobot bus prepare --coordinator COORDINATOR_BOT_ID --members MEMBER_ID,OTHER_M
 
 准备操作不发送任务；在线服务不重启，离线协作服务仅调用主机现有的空闲重启接口。JSON 中的 `permissionsPrepared` 表示权限已保存，`restarts[].accepted` 表示主机接受了重启安排，不能据此认定忙碌 Bot 已重启或协作服务已上线；执行 `permissions` 重新核对后再运行任务。准备也支持 `--request-id`，并据其及参与方派生固定的逐 Bot 重启回执。断线后保留相同编号和参与方再次准备，可核对原重启结果，不会另发新编号重启。明确拒绝后先排查原因，再使用新的请求编号；不要用更换编号绕过等待中的重启。操作没有自动重试。
 
-## 五种引擎
+## 引擎
 
 | Bot engine | 主机需准备 | 可选路径变量 |
 | --- | --- | --- |
@@ -323,6 +323,9 @@ tarobot bus prepare --coordinator COORDINATOR_BOT_ID --members MEMBER_ID,OTHER_M
 | `antigravity` | `agy` 及可用的 Antigravity 后端 | `ANTIGRAVITY_EXECUTABLE` |
 | `kimi` | Kimi Code CLI | `KIMI_EXECUTABLE` |
 | `deepseek` | DeepSeek Harness `dsh` | `DSH_EXECUTABLE` |
+| `pi` | Pi CLI | `PI_EXECUTABLE` |
+| `omp` | oh-my-pi CLI | `OMP_EXECUTABLE` |
+| `cursor` | Cursor Agent，先运行 `agent login` | `CURSOR_EXECUTABLE` |
 
 先在同一系统用户下完成各引擎登录或配置。`doctor` 检查终端与后台服务的可执行文件，**找到程序不代表账号已经登录或模型额度可用**。不会擅自发起收费模型调用。
 
@@ -343,7 +346,42 @@ tarobot bots rename BOT_ID --expected-name "写作助手" --name "文稿助手"
 tarobot bots delete BOT_ID --expected-name "文稿助手" --yes
 ```
 
-上例的 `BOT_ID` 使用 create/list 返回的实际 ID，`REV` 使用前一条读取返回的 `revision`；模型示例针对刚创建的 Claude Bot。创建时可指定 `--model`、`--effort`、`--workspace`、`--permission`，具体选项先看 catalog；不假定五个引擎支持相同值。重复提交创建用同一个 `--request-id`。删除通过现有 Hub API 执行，保留历史和工作区。所有命令针对选定本机；另一台主机上执行相应 CLI，或用 App 选择目标主机。
+上例的 `BOT_ID` 使用 create/list 返回的实际 ID，`REV` 使用前一条读取返回的 `revision`；模型示例针对刚创建的 Claude Bot。创建时可指定 `--model`、`--effort`、`--workspace`、`--permission`，具体选项先看 catalog；不假定各引擎支持相同值。重复提交创建用同一个 `--request-id`。删除通过现有 Hub API 执行，保留历史和工作区。所有命令针对选定本机；另一台主机上执行相应 CLI，或用 App 选择目标主机。
+
+### Cursor 普通 Bot 与主人聊天
+
+Cursor 使用官方 `agent acp`，路径指向 Agent CLI。先在主机以运行 Host 的系统用户
+执行 `agent login`。模型目录来自 `agent --list-models`，列表不可用时仅提供引擎默认。
+默认 `normal` 人工审批；`bypass` 仅自动允许工具操作，不提供 OS 沙箱，问答和计划仍需交互。
+不支持幕僚长、派工引擎或独立 effort。
+
+```sh
+tarobird bots catalog --json
+tarobird bots create --name "Cursor 助手" --engine cursor --permission normal
+tarobird conversations create --bot BOT_ID --json
+tarobird chat send CONVERSATION_ID --text "分析当前项目" --request-id TASK_ID
+tarobird messages list CONVERSATION_ID --json
+tarobird chat send CONVERSATION_ID --text /approve --request-id APPROVAL_ID
+tarobird chat send CONVERSATION_ID --text /stop --request-id STOP_ID
+```
+
+`chat send` 是主人发言，复用 App 的认证、权限和消息回执；`messages send`
+保留其 Bot 间通信语义。也可用 `--text-file FILE` 读取任务正文。发送回执确认
+消息已接收；任务结果通过 `messages list` 查看，App 可实时显示流式更新。
+本入口尚不上传任务附件。
+
+`/approve` 或 `/deny` 处理待批准工具。问答表单及指定卡片按钮使用
+`chat answer CONVERSATION_ID --message MESSAGE_ID --action ACTION_ID --from VALUES.json`；
+从 `messages list --json` 读取卡片中的消息 ID、actionId、字段名和选项值。
+例如多选字段 `q0` 的答案文件可为 `{"q0":["0","1"]}`。普通按钮可省略 `--from`。
+`chat answer` 也支持 `--request-id ID`。
+
+结果未知时，保留原请求编号和完整参数核对，不更换编号重复发送；CLI 不自动重放任务。
+`/resume` 列出工作区原生会话，`/resume session SESSION_ID` 校验后绑定，
+`/detach` 解除绑定；平常的后续任务自动恢复原生会话。
+模型用 `bots model BOT_ID` 读取，再带 `--model MODEL_ID --revision REV` 修改，
+或用 `--model default` 跟随引擎默认，后续轮次生效。
+完整边界与回归证据见 [Cursor 接入说明](client/cursor-engine.md)。
 
 已有 Bot 的模型可用 `bots model BOT_ID` 读取，返回当前模型、思考强度、
 主机模型目录和 `revision`。修改时带上读到的 `--revision`；其他设备或

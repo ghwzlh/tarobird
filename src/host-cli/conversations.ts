@@ -130,7 +130,7 @@ export async function runConversationsCommand(client: Pick<LocalHostClient, 'req
       );
       const catalog: BotCatalog | undefined = usableMatching
         ? undefined
-        : await client.request(`/api/bots/catalog?includePi=1${workspace ? `&workspace=${encodeURIComponent(workspace)}` : ''}`)
+        : await client.request(`/api/bots/catalog?includePi=1&includeOmp=1&includeCursor=1${workspace ? `&workspace=${encodeURIComponent(workspace)}` : ''}`)
           .catch(() => undefined) as BotCatalog | undefined;
       const evaluated = evaluateHostEngineCandidate({
         engine,
