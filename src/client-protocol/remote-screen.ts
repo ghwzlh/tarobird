@@ -3,6 +3,7 @@ import { SCREEN_MAC_KEYCODES, SCREEN_TARGET_PLATFORMS } from "./screen-keys.js";
 import { idSchema } from "./index.js";
 import { deviceActionProofSchema } from "./device-actions.js";
 import { SCREEN_FLIGHT_MAX, SCREEN_FLIGHT_MIN, SCREEN_HELD_MAX_MS, SCREEN_QUALITIES, SCREEN_STREAM_MAX_AREA, SCREEN_STREAM_MAX_EDGE } from "./screen-quality.js";
+import { screenRtcServiceCommands, screenRtcServiceEvents, screenRtcViewerFrameSchema } from "./screen-rtc.js";
 import { screenUdpStatusSchema, type ScreenUdpStatus } from "./screen-metrics.js";
 export { screenUdpStatusSchema, type ScreenUdpStatus } from "./screen-metrics.js";
 
@@ -11,12 +12,16 @@ export const REMOTE_SCREEN_CAPABILITY = "desktop.screen.v1";
  * registered target can honour it is decided per open: an explicit refusal
  * (`screen_quality_unsupported`), or `join.quality` confirming it. */
 export const REMOTE_SCREEN_QUALITY_CAPABILITY = "desktop.screen.quality.v1";
+/** Hub → App: `screenOpen` recognizes the additional QHD quality. */
+export const REMOTE_SCREEN_QHD_CAPABILITY = "desktop.screen.qhd.v1";
 /** Hub → App (`serverCapabilities`): `screenOpen` accepts `flight` and a viewer's `ack` may carry `heldMs`. */
 export const REMOTE_SCREEN_FLIGHT_CAPABILITY = "desktop.screen.flight.v1";
 /** Hub → App (`serverCapabilities`): `screenConfigure` accepts `udpBoost`, and `includeUdpStatus=1` returns `udpStatus` and `policy.udpBoost`. */
 export const REMOTE_SCREEN_UDP_BOOST_CAPABILITY = "desktop.screen.udp-boost.v1";
 /** Host control socket → target (`controlCapabilities`): the hello may carry `features`. */
 export const SCREEN_CONTROL_QUALITY_CAPABILITY = "screen-quality-v1";
+/** Host control socket → target: this Host can negotiate QHD. */
+export const SCREEN_CONTROL_QHD_CAPABILITY = "screen-qhd-v1";
 /** Host control socket → target (`controlCapabilities`): this Host accepts a
  * Windows desktop in the hello and in `status`. A Windows target never
  * registers with a Host that does not say so: an older Host parses the hello
@@ -30,6 +35,8 @@ export const SCREEN_CONTROL_WINDOWS_CAPABILITY = "screen-windows-v1";
 export const SCREEN_CONTROL_RATE_CAPABILITY = "screen-rate-v1";
 /** Target → Hub (hello `features`): `start` may carry `quality`. */
 export const SCREEN_SERVICE_QUALITY_FEATURE = "screen.quality.v1";
+/** Target → Hub: `start` may explicitly request QHD. */
+export const SCREEN_SERVICE_QHD_FEATURE = "screen.qhd.v1";
 /** Target → Hub (hello `features`, only to a Host with SCREEN_CONTROL_RATE_CAPABILITY): `start` may carry `flight` and `ack` may carry `heldMs`. */
 export const SCREEN_SERVICE_FLIGHT_FEATURE = "screen.flight.v1";
 const flightSchema = z.number().int().min(SCREEN_FLIGHT_MIN).max(SCREEN_FLIGHT_MAX);
@@ -107,7 +114,7 @@ export const screenStatusSchema = z.object({
 export type ScreenStatus = z.infer<typeof screenStatusSchema>;
 /** `quality` is present only when the open requested it and the Host and its
  * target accepted it; it is that session's fixed quality. */
-export const screenJoinSchema = z.object({ session: screenSessionSchema, controlTicket: token, mediaTicket: token, expiresAt: integer, serverTime: integer, quality: screenQualitySchema.optional() }).strict();
+export const screenJoinSchema = z.object({ session: screenSessionSchema, controlTicket: token, mediaTicket: token, expiresAt: integer, serverTime: integer, quality: screenQualitySchema.optional(), rtc: z.literal(true).optional() }).strict();
 export type ScreenJoin = z.infer<typeof screenJoinSchema>;
 
 const point = { x: z.number().finite().min(0).max(1), y: z.number().finite().min(0).max(1) };
@@ -142,6 +149,7 @@ export type ScreenViewerCommand = z.infer<typeof screenViewerCommandSchema>;
 
 /** Each input is authorized again at the target; a queued command is not a lease. */
 export const screenServiceCommandSchema = z.discriminatedUnion("type", [
+  ...screenRtcServiceCommands,
   // `quality` is sent only to a target whose hello advertised SCREEN_SERVICE_QUALITY_FEATURE,
   // `mediaBytesPerMs` (a budget other than the default) only to one that advertised SCREEN_SERVICE_PACE_FEATURE.
   z.object({ type: z.literal("start"), session: screenSessionSchema, mediaTicket: token, streamGeneration: revision, codecs: z.array(z.enum(["h264", "vp8"])).min(1).max(2), quality: screenQualitySchema.optional(),
@@ -172,6 +180,7 @@ export const screenStreamSchema = z.object({
   && s.width * s.height <= SCREEN_STREAM_MAX_AREA && s.contentRect.width === s.width && s.contentRect.height === s.height, "screen_stream_invalid");
 export type ScreenStream = z.infer<typeof screenStreamSchema>;
 export const screenServiceEventSchema = z.discriminatedUnion("type", [
+  ...screenRtcServiceEvents,
   z.object({ type: z.literal("status"), desktop: screenDesktopSchema }).strict(),
   z.object({ type: z.literal("lease-ready"), sessionId: idSchema, leaseId: token }).strict(),
   z.object({ type: z.literal("lease-denied"), sessionId: idSchema, leaseId: token, reason: z.enum(["screen_frame_stale", "screen_lease_invalid", "screen_input_denied", "screen_geometry_changed", "screen_locked", "screen_takeover_unavailable"]) }).strict(),
@@ -185,6 +194,7 @@ export const screenServiceHelloSchema = screenHelloSchema.extend({ desktop: scre
   features: z.array(z.string().regex(/^[a-z0-9.-]{1,32}$/)).max(16).optional() }).strict();
 export const screenStopSchema = z.object({ sessionId: idSchema.optional() }).strict();
 export const screenViewerEventSchema = z.discriminatedUnion("type", [
+  screenRtcViewerFrameSchema,
   z.object({ type: z.literal("attached"), sessionId: idSchema }).strict(),
   z.object({ type: z.literal("state"), session: screenSessionSchema, serverTime: integer, controlPending: z.boolean().optional(), streamGeneration: revision.optional(),
     lease: z.object({ id: token, expiresAt: integer, challenge: token, challengeExpiresAt: integer }).strict().optional() }).strict(),

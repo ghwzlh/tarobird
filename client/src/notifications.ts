@@ -43,20 +43,24 @@ export async function updateNotificationPreferences(connection: HubConnection, p
   const write = () => connection.http("/api/notifications", { method: "PUT", body: JSON.stringify(preferences) }).then(() => undefined);
   if (hasUnifiedPush()) await withUnifiedChange(pushScopeFor(connection), write); else await write();
 }
+export async function authorizeDesktopNotifications(active = () => true): Promise<void> {
+  const supported = await desktopNotificationsSupported();
+  if (!active()) return;
+  if (supported) {
+    const permission = await desktopNotificationPermission(false);
+    if (!active() || permission === "granted") return;
+    // A denied permission must be changed in System Settings. On Windows,
+    // "prompt" indicates that the first toast must register TaroBird.
+    if (permission === "prompt" && await desktopNotificationPermission(true) === "granted") return;
+    throw await desktopNotificationDenied();
+  }
+  if (isElectron()) throw new Error("native_notifications_unavailable");
+  const notification = await import("@tauri-apps/plugin-notification");
+  if (!await notification.isPermissionGranted() && active() && await notification.requestPermission() !== "granted") throw new Error(t("通知权限未开启，请在系统设置中允许 TaroBird 通知。"));
+}
 export async function enableNotifications(connection: HubConnection, state: NotificationState, options: { systemPush?: boolean } = {}): Promise<void> {
   if (isDesktop()) {
-    if (await desktopNotificationsSupported()) {
-      const permission = await desktopNotificationPermission(false);
-      // A denied permission must be changed in System Settings. Requesting it
-      // again can reject with a native error instead of showing another prompt.
-      // Windows "prompt" means not registered yet: the request shows one
-      // confirmation toast, which registers TaroBird with Windows.
-      if (permission === "denied" || permission !== "granted" && await desktopNotificationPermission(true) !== "granted") throw await desktopNotificationDenied();
-    } else {
-      if (isElectron()) throw new Error("native_notifications_unavailable");
-      const notification = await import("@tauri-apps/plugin-notification");
-      if (!await notification.isPermissionGranted() && await notification.requestPermission() !== "granted") throw new Error(t("通知权限未开启，请在系统设置中允许 TaroBird 通知。"));
-    }
+    await authorizeDesktopNotifications();
   } else if (Capacitor.isNativePlatform()) {
     const reset = systemPushResetRevision();
     const stillCurrent = () => { if (reset !== systemPushResetRevision()) throw new Error(t("无法注册推送服务。")); };

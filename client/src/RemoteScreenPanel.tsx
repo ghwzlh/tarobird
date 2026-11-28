@@ -40,6 +40,8 @@ function routeDisplayLabel(route: ScreenRouteKind, udpRequested: boolean, udpCon
     case "udp_tailscale_direct": return t("UDP · Tailscale 直连");
     case "udp_p2p": return t("UDP · P2P 直连");
     case "udp_vps_relay": return t("UDP · VPS 中转");
+    case "udp_direct": return t("UDP · 直连（路径未细分）");
+    case "udp_connected": return t("UDP · 已连通");
     case "tcp_lan_direct": return udpRequested && !udpConnected ? t("TCP · 局域网直连（UDP 未连通）") : t("TCP · 局域网直连");
     case "tcp_tailscale": return udpRequested && !udpConnected ? t("TCP · Tailscale（UDP 未连通）") : t("TCP · Tailscale");
     case "tcp_vps_relay": return udpRequested && !udpConnected ? t("TCP · VPS 中转（UDP 未连通）") : t("TCP · VPS 中转");
@@ -52,13 +54,9 @@ function formatBitrate(kbps: number): string {
   return `${kbps} kbps`;
 }
 
-function resolveScreenRoute(routeName?: "Direct" | "Tailscale" | "VPS" | "Cloudflare", udpStatus?: ScreenStatus["udpStatus"]): ScreenRouteKind {
-  if (udpStatus?.state === "connected") return udpStatus.route;
-  if (routeName === "VPS") return "tcp_vps_relay";
-  if (routeName === "Tailscale") return "tcp_tailscale";
-  if (routeName === "Direct") return udpStatus?.route === "tcp_tailscale" ? "tcp_tailscale" : "tcp_lan_direct";
-  // Cloudflare Tunnel has no screen route kind of its own: report the generic TCP kind.
-  return udpStatus?.route ?? tcpRouteFromConnectionRoute(routeName === "Cloudflare" ? undefined : routeName);
+function resolveScreenRoute(routeName?: "Direct" | "Tailscale" | "VPS" | "Cloudflare", hostRoute?: ScreenRouteKind): ScreenRouteKind {
+  if (hostRoute === "tcp_tailscale" || hostRoute === "tcp_lan_direct" || hostRoute === "tcp_vps_relay") return hostRoute;
+  return tcpRouteFromConnectionRoute(routeName === "Cloudflare" ? undefined : routeName);
 }
 
 function ScreenMetricsOverlay({ metrics, activeRoute, udpRequested, udpConnected, fallbackWidth, fallbackHeight }: {
@@ -97,8 +95,13 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   // Android hardware keyboards use Ctrl-based shortcuts; iOS keeps Mac keys.
   // Explicit on-screen shortcuts already contain the target's codes.
   const controller = windows || mobile && Capacitor.getPlatform() === "android" ? "windows" : "mac";
-  const [sharpSupported,setSharpSupported]=useState(false);
-  useEffect(()=>{let live=true;void supportedScreenCodecs("sharp").then(()=>{if(live)setSharpSupported(true);},()=>{if(live)setSharpSupported(false);});return()=>{live=false;};},[]);
+  const [sharpSupported,setSharpSupported]=useState(false),[qhdSupported,setQhdSupported]=useState(false);
+  useEffect(()=>{
+    let live=true;
+    void supportedScreenCodecs("qhd").then(()=>{if(live)setQhdSupported(true);},()=>{});
+    void supportedScreenCodecs("sharp").then(()=>{if(live)setSharpSupported(true);},()=>{});
+    return()=>{live=false;};
+  },[]);
   const [quality,setQuality]=useState<ScreenQuality>(mobile?"smooth":SCREEN_DEFAULT_QUALITY),[legacyQuality,setLegacyQuality]=useState(false);
   // Sessions and barriers belong to one Host. An unreachable previous Host
   // must not block opening the newly selected one, or clean up its sessions.
@@ -108,6 +111,7 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const retire=()=>{const task=lifecycle.retiring.catch(()=>undefined).then(async()=>{for(const id of lifecycle.sessions){await connection.screenStop(id);lifecycle.sessions.delete(id);}});lifecycle.retiring=task;return task;};
   const [modifierMode, setModifierMode] = useState<ScreenModifierMode>("command"), lastClick = useRef<{button:number;x:number;y:number;at:number;count:1|2|3}|undefined>(undefined);
   const knownTarget = useRef<{connection:HubConnection;platform:"macos"|"windows"}|undefined>(undefined);
+  const tcpHint = useRef<{connection: HubConnection; url?: string; route?: ScreenRouteKind}>(undefined);
   const visibleNow=useRef(visible);visibleNow.current=visible;
   const panel=useRef<HTMLElement>(null),canvas=useRef<HTMLCanvasElement>(null),keyboardButton=useRef<HTMLButtonElement>(null),tray=useRef<HTMLDivElement>(null),viewer=useRef<RemoteScreenViewer>(undefined),attempt=useRef(0);
   const [status,setStatus]=useState<ScreenStatus>(),[display,setDisplay]=useState(""),[error,setError]=useState(""),[statusError,setStatusError]=useState(""),[notice,setNotice]=useState(""),[state,setState]=useState<ViewerState>({state:"closed",controlling:false,pending:false,fresh:false});
@@ -180,11 +184,13 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       // An earlier open may still return a session after cancellation. It owns
       // its cleanup; do not let a replacement race ahead of that response.
       await previous;await retire();if(n!==attempt.current)return;
+      const statusRoute = connection.state.route?.url;
       const s=await connection.screenStatus();if(n!==attempt.current)return;setStatus(s);setStatusError("");
       if(!s.enabled)throw new Error("screen_disabled");if(s.permission==="none")throw new Error("screen_not_authorized");if(s.desktop?.locked)throw new Error("screen_locked");if(s.desktop&&s.desktop.capture!=="granted")throw new Error("screen_capture_denied");
       const d=s.desktop?.displays.find(d=>d.id===display);if(!s.desktop||!d)throw new Error("screen_service_offline");
-      const codecs=await supportedScreenCodecs(connection.state.screenQualityAvailable&&!legacy?requested:SCREEN_DEFAULT_QUALITY);if(n!==attempt.current)return;
       const explicit=connection.state.screenQualityAvailable&&!legacy;
+      if(explicit&&requested==="qhd"&&!connection.state.screenQhdAvailable)throw new Error("screen_quality_qhd_host_unsupported");
+      const codecs=await supportedScreenCodecs(explicit?requested:SCREEN_DEFAULT_QUALITY);if(n!==attempt.current)return;
       // What this App can hold unacknowledged, named only to a Host that knows the field.
       const flight=connection.state.screenFlightAvailable?await screenViewerFlight():undefined;if(n!==attempt.current)return;
       const openStartMs = Date.now(), openMonoStart = performance.now();
@@ -197,8 +203,10 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
       if(n!==attempt.current||!canvas.current){cleanupOnError=false;await retire();return;}
       if(explicit&&result.join.quality!==requested)throw new Error("screen_quality_unconfirmed");
       setQuality(result.join.quality??SCREEN_DEFAULT_QUALITY);
-      const connectRoute = resolveScreenRoute(connection.state.route?.name, s.udpStatus);
-      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, udpConnected: s.udpStatus?.state === "connected", serverTimeOffsetMs };
+      const route = connection.state.route;
+      tcpHint.current = { connection, url: statusRoute, route: s.udpStatus?.tcpRoute ?? s.udpStatus?.route };
+      const connectRoute = resolveScreenRoute(route?.name, route?.url === statusRoute ? tcpHint.current.route : undefined);
+      const metricsOpts = { routeHint: connectRoute, udpRequested: s.udpStatus?.enabled ?? false, serverTimeOffsetMs, rtcSignaling: result.rtcSignaling };
       const next=new RemoteScreenViewer(result.join,canvas.current,value=>{if(n===attempt.current){if(mobile&&value.state==="closed")clearPicture();setState(value);}},mobile?{...metricsOpts,transport:mobileScreenViewerTransport,flight,inputActive:()=>activeNow.current&&document.hasFocus()&&document.visibilityState==="visible"&&!!panel.current?.contains(document.activeElement)}:{...metricsOpts,flight});viewer.current=next;
       next.visibility(visibleNow.current&&document.visibilityState==="visible");await next.open(result.network);
       if(n!==attempt.current){next.dispose();cleanupOnError=false;await retire();return;}next.visibility(visibleNow.current&&document.visibilityState==="visible");
@@ -241,9 +249,9 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   const endedBy=state.reason||(state.state==="closed"&&!blocked?notice:""),statusShown=statusError&&!(endedBy&&!isScreenReasonCode(statusError));
   const stateText=error?screenError(error,errorTarget):statusShown?screenError(statusError,errorTarget):state.reason?screenError(state.reason,errorTarget):state.controlling?mobile?t("正在控制 · 可随时停止控制"):t("正在控制 · Ctrl+Alt+Shift+Esc 退出控制"):state.state==="connecting"?t("正在连接屏幕…"):state.state==="closed"?(blocked?screenError(blocked,errorTarget):notice?screenError(notice,errorTarget):t("尚未连接")):!state.fresh?t("画面暂未更新，控制已停止，请等待新画面。"):state.controlAllowed?t("查看中 · 点击开始控制后操作"):t("查看中 · 仅查看");
   const actualResolution=!error&&!statusError&&state.state!=="closed"&&state.fresh&&state.width&&state.height?`${state.width}×${state.height}`:"";
-  const qualityHint=sharpSupported?t("720p 节省带宽，最高 3K 保留更多文字细节"):t("此设备不支持最高 3K 解码，请改用 1080p 或 720p。");
+  const qualityHint=sharpSupported?t("720p 节省带宽，最高 3K 保留更多文字细节"):t("此设备不支持最高 3K 解码，请选择较低的可用清晰度。");
   const qualityTitle=!connection.state.screenQualityAvailable?t("更新主机后可选择清晰度"):legacyQuality?t("目标电脑的 App 暂不支持画质选择，请更新后重试，或以默认画质连接。"):actualResolution?t("当前 {0} · {1}",actualResolution,qualityHint):qualityHint;
-  const qualitySelect=<select aria-label={t("画面清晰度")} title={qualityTitle} value={quality} disabled={!connection.state.screenQualityAvailable||legacyQuality||state.state==="connecting"} onChange={e=>changeQuality(e.target.value as ScreenQuality)}><option value="smooth">720p</option><option value="balanced">1080p</option><option value="sharp" disabled={!sharpSupported}>{t("最高 3K")}</option></select>;
+  const qualitySelect=<select aria-label={t("画面清晰度")} title={qualityTitle} value={quality} disabled={!connection.state.screenQualityAvailable||legacyQuality||state.state==="connecting"} onChange={e=>changeQuality(e.target.value as ScreenQuality)}><option value="smooth">720p</option><option value="balanced">1080p</option><option value="qhd" disabled={!connState.screenQhdAvailable||!qhdSupported}>{t("2K（1440p）")}</option><option value="sharp" disabled={!sharpSupported}>{t("最高 3K")}</option></select>;
   // Landscape status label: a calm view fades after a few seconds, anything
   // that needs attention stays. Only opacity changes; the live region remains.
   const calm=state.state!=="closed"&&state.state!=="connecting"&&state.fresh&&!state.pending&&!error&&!statusShown&&!state.reason&&!imeComposing;
@@ -257,12 +265,13 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
   // control, keep focus in the viewer so its input gate stays open.
   const lastFocus=useRef<Element|null>(null);
   useLayoutEffect(()=>{const node=lastFocus.current;if(!mobile||!node||node.isConnected||document.activeElement&&document.activeElement!==document.body||!activeNow.current||!document.hasFocus())return;(state.state!=="closed"?canvas.current:keyboardButton.current)?.focus({preventScroll:true});},[landscape]);
-  const activeRoute = resolveScreenRoute(connState.route?.name, status?.udpStatus);
+  const hint = tcpHint.current;
+  const activeRoute = resolveScreenRoute(connState.route?.name, hint?.connection === connection && hint.url === connState.route?.url ? hint.route : undefined);
   const udpRequested = status?.udpStatus?.enabled ?? false;
-  const udpConnected = status?.udpStatus?.state === "connected";
+  const udpConnected = state.metrics?.udpConnected === true;
   useEffect(() => {
-    viewer.current?.setRoute(activeRoute, { udpRequested, udpConnected });
-  }, [activeRoute, udpRequested, udpConnected]);
+    viewer.current?.setRoute(activeRoute, { udpRequested });
+  }, [activeRoute, udpRequested]);
   const settingsShown=state.state==="closed"&&!!openSettings&&!!(blocked||statusError||error);
   const legacyConnect=()=>{setLegacyQuality(true);setQuality(SCREEN_DEFAULT_QUALITY);void connect(SCREEN_DEFAULT_QUALITY,true);};
   const rail=RAIL_LABELS[locale];
@@ -305,6 +314,14 @@ export function RemoteScreenPanel({connection,hostName,visible,close,openSetting
     {tools&&<div className="screen-tools-popover" role="region" aria-label={t("屏幕更多操作")}>
     {mobile&&<><label className="screen-display"><span>{t("画面清晰度")}{actualResolution&&<small className="screen-quality-actual">{t("当前 {0}",actualResolution)}</small>}</span>{qualitySelect}</label><button onMouseDown={e=>e.preventDefault()} onClick={()=>{touch.current?.fit();setTools(false);}}>{t("适应窗口")}</button><p className="screen-touch-help">{t("查看时拖动画面、双指缩放。控制时点按左键、长按右键、单指拖动、双指滚动；捏合只缩放画面。")}</p></>}
     {landscape&&<p className="screen-touch-help">{t("仅在开始控制后，点击发送才会提交文本。")}</p>}
+    {status && <div>
+      <div className="screen-display"><strong>{t("UDP 加速（实验性）")}</strong>
+        {status.udpStatus && <span>{!udpRequested ? t("未开启 · 当前使用 TCP") : udpConnected ? t("已连通") : t("未连通 · 已自动回退 TCP")}</span>}
+      </div>
+      {status.canManage && openSettings && state.state === "closed"
+        ? <button onClick={() => { setTools(false); openSettings(); }}>{t("屏幕控制设置")}</button>
+        : <p className="screen-touch-help">{t("在被控电脑的「屏幕控制设置」中更改 UDP 加速。")}</p>}
+    </div>}
     <label className="screen-display screen-metrics-toggle" onMouseDown={e=>e.preventDefault()}><span>{t("性能数据覆盖层")}</span><input type="checkbox" checked={showMetrics} onMouseDown={e=>e.preventDefault()} onChange={e=>setShowMetrics(e.target.checked)}/></label>
     <label className="screen-display">{t("显示器")}<select aria-label={t("显示器")} value={display} onChange={e=>{disconnect();setDisplay(e.target.value);}}>{status?.desktop?.displays.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
     <div className="screen-shortcuts"><details><summary onMouseDown={e=>e.preventDefault()}>{t("发送组合键")}</summary><div>{screenShortcuts(target).map(shortcut=><button key={shortcut.id} disabled={!state.controlling} onMouseDown={e=>e.preventDefault()} onClick={e=>{canvas.current?.focus();for(const code of shortcut.codes)viewer.current?.input({kind:"key",code,down:true});for(const code of [...shortcut.codes].reverse())viewer.current?.input({kind:"key",code,down:false});e.currentTarget.closest("details")?.removeAttribute("open");}}>{shortcut.label[locale] ?? shortcut.label.en}</button>)}</div></details>{remap&&<select aria-label={controller==="windows"?t("Windows 修饰键"):t("Mac 修饰键")} value={modifierMode} onChange={e=>{viewer.current?.release();setModifierMode(e.target.value as ScreenModifierMode);}}>{controller==="windows"?<><option value="command">Ctrl → ⌘ · Win → ⌃</option><option value="physical">Ctrl → ⌃ · Win → ⌘</option></>:<><option value="command">⌘ → Ctrl · ⌃ → Win</option><option value="physical">⌃ → Ctrl · ⌘ → Win</option></>}</select>}</div>

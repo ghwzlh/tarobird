@@ -24,7 +24,7 @@ import type { DesignCommentAcceptance } from "./design-comment-delivery.js";
 import { WORKBENCH_DESIGN_CAPABILITY, WORKBENCH_DESIGN_OPEN_CAPABILITY, WORKBENCH_DESIGN_COMMENTS_CAPABILITY, WORKBENCH_DESIGN_HISTORY_CAPABILITY, WORKBENCH_SLIDES_CAPABILITY } from "../../src/client-protocol/workbench-design.js";
 import { DISPATCH_CAPABILITY, DISPATCH_CROSS_HOST_CAPABILITY, dispatchWireRoute, crossHostDispatchGrantCommandSchema, crossHostDispatchGrantsSnapshotSchema, type CrossHostDispatchGrantCommand } from "../../src/client-protocol/dispatch.js";
 import { notifiesWhileHidden } from "./dispatcher.js";
-import { screenStatusSchema, screenJoinSchema, screenConfigureSchema, screenConfigureText, screenPolicySchema, REMOTE_SCREEN_FLIGHT_CAPABILITY, REMOTE_SCREEN_QUALITY_CAPABILITY, REMOTE_SCREEN_UDP_BOOST_CAPABILITY, type ScreenConfigure } from "../../src/client-protocol/remote-screen.js";
+import { screenStatusSchema, screenJoinSchema, screenConfigureSchema, screenConfigureText, screenPolicySchema, REMOTE_SCREEN_FLIGHT_CAPABILITY, REMOTE_SCREEN_QHD_CAPABILITY, REMOTE_SCREEN_QUALITY_CAPABILITY, REMOTE_SCREEN_UDP_BOOST_CAPABILITY, type ScreenConfigure } from "../../src/client-protocol/remote-screen.js";
 import { estimateServerTimeOffset } from "../../src/client-protocol/screen-metrics.js";
 import {
   HOST_TERMINAL_CAPABILITY,
@@ -83,7 +83,7 @@ import { BACKGROUND_TASK_GROUP_CAPABILITY } from "../../src/client-protocol/back
 import { RUN_SCOPES_CAPABILITY, RUN_TAIL_CAPABILITY } from "../../src/client-protocol/run.js";
 import { desktopNotice, desktopNotificationLocale } from "./message-notification.js";
 import { desktopNotification, type NotificationState } from "./notifications.js";
-import { isNativeAppActive, NATIVE_ACTIVE_EVENT, nativePlatform } from "./native.js";
+import { isNativeAppActive, NATIVE_ACTIVE_EVENT, nativePlatform, verifyEd25519 } from "./native.js";
 import { PRIVATE_NETWORK_CAPABILITY, PRIVATE_NETWORK_RECOVERY_CAPABILITY, networkCanonical, networkCommandSchema, networkCommandResultSchema, networkViewSchema, type NetworkCommandInput, type NetworkView, type SignedNetworkManifest, type SignedNetworkProposal } from "../../src/client-protocol/private-network.js";
 import { hostProfileSchema, type HostProfileState } from "../../src/client-protocol/host-profile.js";
 import { verifyNetworkMembership } from "./network-identity.js";
@@ -91,6 +91,9 @@ import { z } from "zod";
 import { AUDIO_RECORDING_CAPABILITY, CAPABILITIES, REQUEST_LOCALES_CAPABILITY, MAX_FRAME_BYTES, MAX_FILE_BYTES, uploadLimitsSchema, clientFrameSchema, conversationSchema, eventSchema, type ClientFrame, type Conversation, type Json } from "../../src/client-protocol/index.js";
 import { CONVERSATION_SYNC_CAPABILITY, SNAPSHOT_ACTIVITY_CAPABILITY, SYNC_LINEAGE_CAPABILITY, snapshotFrameSchema } from "../../src/client-protocol/snapshot.js";
 import { cache as legacyCache, type ClientCache, type OutboxEntry, type Identity, type Route, type PendingPairing, type PendingPinChange } from "./storage.js";
+import { screenRtcOfferText } from "../../src/client-protocol/screen-rtc.js";
+import { screenViewerRtcAvailable } from "./mobile-screen-viewer-transport.js";
+import { canReceiveScreenRtc, type ScreenRtcSignaling } from "./screen-rtc-receiver.js";
 import { randomNonce, signChallenge, signDeviceAction, verifyHub, verifyRevocation } from "./identity.js";
 import { boundDeviceActionStatement, deviceActionSchema } from "../../src/client-protocol/device-actions.js";
 import { botMessageGrantsCommandSchema, botMessageGrantsSnapshotSchema, type BotMessageGrantsCommand, crossHostMessageGrantsCommandSchema, crossHostMessageGrantsSnapshotSchema, type CrossHostMessageGrantsCommand } from "../../src/client-protocol/bot-message-grants.js";
@@ -112,7 +115,7 @@ const botSchema = z.object({ id: z.string(), name: z.string(), engine: z.string(
 const readySchema = z.object({ serverCapabilities: z.array(z.string()).default([]), conversationFolders: conversationFoldersSchema.optional(), conversationPins: conversationPinsSchema.optional(), crossHostFolderOrder: crossHostFolderOrderSchema.optional(), uploadLimits: uploadLimitsSchema.optional(), user: profileUserSchema, avatars: z.array(avatarSchema).default([]), sessionToken: z.string(), expiresAt: z.number(), serverTime: z.number().optional(), bots: z.array(botSchema), conversations: z.array(conversationSchema) });
 export type RouteSyncSource = "host" | "network";
 export type RouteSyncResult = { limited: boolean };
-export type ConnectionState = ProfileCache & { canvasAgentAvailable?: boolean; /** Host accepts UI locales other than "zh"/"en" in requests. */ requestLocalesAvailable?: boolean; hostResourcesAvailable?: boolean;hostTerminalAvailable?: boolean; savedWorkspacesAvailable?: boolean; audioRecordingMarkerAvailable?: boolean; dispatchAvailable?: boolean; crossHostDispatchAvailable?: boolean; screenAvailable?: boolean; /** Host accepts `screenOpen({ flight })` and an `ack` with `heldMs`. */ screenFlightAvailable?: boolean; /** Host accepts `screenOpen({ quality })`; the target may still refuse (`screen_quality_unsupported`). */ screenQualityAvailable?: boolean; /** Host accepts `screenConfigure({ udpBoost })` and `includeUdpStatus=1`. */ screenUdpBoostAvailable?: boolean; workbenchAvailable?: boolean; workbenchMarkdownAvailable?: boolean; workbenchDesignAvailable?: boolean; workbenchDesignOpenAvailable?: boolean; workbenchSlidesAvailable?: boolean; workbenchDesignCommentsAvailable?: boolean; workbenchDesignHistoryAvailable?: boolean; workbenchDesignShareAvailable?:boolean; pairingInvitesAvailable?: boolean; conversationBatchAvailable?: boolean; routeSync?: Partial<Record<RouteSyncSource, RouteSyncResult>>; engineTasksAvailable?: boolean; botCommsAvailable?: boolean; historyAvailable?: boolean; piSessionAvailable?: boolean; sideAvailable?: boolean; syncProgress?: { completed: number; total: number; indeterminate?: boolean }; groupDiscussionAvailable?: boolean; groupDiscussionComposerAvailable?: boolean; groupDiscussionRecoveryAvailable?: boolean; groupReplyGuardAvailable?: boolean; groupParallelAvailable?: boolean; crossHostGroupsAvailable?: boolean; groupRecipientKeysAvailable?: boolean; groupRecipientRetryAvailable?: boolean; voiceSettingsAvailable?: boolean; widgetSettingsAvailable?: boolean; engineSettingsAvailable?: boolean; engineQuotaAvailable?: boolean; engineQuotaCurrencyAvailable?: boolean; /** Host serves a conversation's context usage. */ contextUsageAvailable?: boolean; backupSettingsAvailable?: boolean; routeSelection?: { reason: "initial" | "reconnected" | "failover" | "quality"; changedAt: number }; hostRoutesAvailable?: boolean; hostBalanceResourcesAvailable?: boolean; hostLanSelectionAvailable?: boolean; cloudflareRoutesAvailable?: boolean; /** Host serves owner File Center › 附件管理 (`attachments.admin.v1`). */ attachmentAdminAvailable?: boolean; /** Bumped when this device deleted host attachments. */ attachmentDeletions?: number; workspaceDiffAvailable?: boolean; workspaceFilesAvailable?: boolean; workspaceFilesDisplayPathAvailable?: boolean; runChangesAvailable?: boolean; asrSetupAvailable?: boolean; navigationGraceUntil?: number; serverTimeOffset?: number; network?: NetworkView; networkChange?: NetworkView; networkAvailable?: boolean; networkRecoveryAvailable?: boolean; hostProfile?: HostProfileState; conversationFolders?: ConversationFoldersState; foldersAvailable?: boolean; conversationPins?: ConversationPinsState; pinsAvailable?: boolean; crossHostFolderOrder?: CrossHostFolderOrderState; crossHostFolderOrderAvailable?: boolean; runScopesAvailable?: boolean; runGroupsAvailable?: boolean; runTailAvailable?: boolean; folderReorderAvailable?: boolean; folderPinAvailable?: boolean; conversationAvatarsAvailable?: boolean; cacheRevision: number; notifications?: NotificationState; routeHealth?: RouteHealth[]; routeDiagnosis?: RouteDiagnosis; maxFileBytes?: number; status: "offline" | "connecting" | "online"; route?: Route; latency?: number; error?: string; awaitingApproval?: boolean; bots: Bot[]; deletedBots?: Bot[]; /** A dispatcher's hidden engine workers: named in their ticket chats, never listed. */ dispatchWorkers?: Bot[]; botDeletionAvailable?: boolean; promptQueueAvailable?: boolean; messageDeletionAvailable?: boolean; messageClearAvailable?: boolean; outbox: number };
+export type ConnectionState = ProfileCache & { canvasAgentAvailable?: boolean; /** Host accepts UI locales other than "zh"/"en" in requests. */ requestLocalesAvailable?: boolean; hostResourcesAvailable?: boolean;hostTerminalAvailable?: boolean; savedWorkspacesAvailable?: boolean; audioRecordingMarkerAvailable?: boolean; dispatchAvailable?: boolean; crossHostDispatchAvailable?: boolean; screenAvailable?: boolean; /** Host accepts `screenOpen({ flight })` and an `ack` with `heldMs`. */ screenFlightAvailable?: boolean; /** Host accepts `screenOpen({ quality })`; the target may still refuse (`screen_quality_unsupported`). */ screenQualityAvailable?: boolean; screenQhdAvailable?: boolean; /** Host accepts `screenConfigure({ udpBoost })` and `includeUdpStatus=1`. */ screenUdpBoostAvailable?: boolean; workbenchAvailable?: boolean; workbenchMarkdownAvailable?: boolean; workbenchDesignAvailable?: boolean; workbenchDesignOpenAvailable?: boolean; workbenchSlidesAvailable?: boolean; workbenchDesignCommentsAvailable?: boolean; workbenchDesignHistoryAvailable?: boolean; workbenchDesignShareAvailable?:boolean; pairingInvitesAvailable?: boolean; conversationBatchAvailable?: boolean; routeSync?: Partial<Record<RouteSyncSource, RouteSyncResult>>; engineTasksAvailable?: boolean; botCommsAvailable?: boolean; historyAvailable?: boolean; piSessionAvailable?: boolean; sideAvailable?: boolean; syncProgress?: { completed: number; total: number; indeterminate?: boolean }; groupDiscussionAvailable?: boolean; groupDiscussionComposerAvailable?: boolean; groupDiscussionRecoveryAvailable?: boolean; groupReplyGuardAvailable?: boolean; groupParallelAvailable?: boolean; crossHostGroupsAvailable?: boolean; groupRecipientKeysAvailable?: boolean; groupRecipientRetryAvailable?: boolean; voiceSettingsAvailable?: boolean; widgetSettingsAvailable?: boolean; engineSettingsAvailable?: boolean; engineQuotaAvailable?: boolean; engineQuotaCurrencyAvailable?: boolean; /** Host serves a conversation's context usage. */ contextUsageAvailable?: boolean; backupSettingsAvailable?: boolean; routeSelection?: { reason: "initial" | "reconnected" | "failover" | "quality"; changedAt: number }; hostRoutesAvailable?: boolean; hostBalanceResourcesAvailable?: boolean; hostLanSelectionAvailable?: boolean; cloudflareRoutesAvailable?: boolean; /** Host serves owner File Center › 附件管理 (`attachments.admin.v1`). */ attachmentAdminAvailable?: boolean; /** Bumped when this device deleted host attachments. */ attachmentDeletions?: number; workspaceDiffAvailable?: boolean; workspaceFilesAvailable?: boolean; workspaceFilesDisplayPathAvailable?: boolean; runChangesAvailable?: boolean; asrSetupAvailable?: boolean; navigationGraceUntil?: number; serverTimeOffset?: number; network?: NetworkView; networkChange?: NetworkView; networkAvailable?: boolean; networkRecoveryAvailable?: boolean; hostProfile?: HostProfileState; conversationFolders?: ConversationFoldersState; foldersAvailable?: boolean; conversationPins?: ConversationPinsState; pinsAvailable?: boolean; crossHostFolderOrder?: CrossHostFolderOrderState; crossHostFolderOrderAvailable?: boolean; runScopesAvailable?: boolean; runGroupsAvailable?: boolean; runTailAvailable?: boolean; folderReorderAvailable?: boolean; folderPinAvailable?: boolean; conversationAvatarsAvailable?: boolean; cacheRevision: number; notifications?: NotificationState; routeHealth?: RouteHealth[]; routeDiagnosis?: RouteDiagnosis; maxFileBytes?: number; status: "offline" | "connecting" | "online"; route?: Route; latency?: number; error?: string; awaitingApproval?: boolean; bots: Bot[]; deletedBots?: Bot[]; /** A dispatcher's hidden engine workers: named in their ticket chats, never listed. */ dispatchWorkers?: Bot[]; botDeletionAvailable?: boolean; promptQueueAvailable?: boolean; messageDeletionAvailable?: boolean; messageClearAvailable?: boolean; outbox: number };
 class RouteDiagnosisError extends Error {
   constructor(readonly diagnosis: RouteDiagnosis) {
     super(diagnosis.message);
@@ -670,7 +673,9 @@ export class HubConnection {
           if (!canvasAgentAvailable) this.closeCanvasAgentSessions("canvas_agent_unavailable");
           this.independentSync = ready.serverCapabilities.includes(CONVERSATION_SYNC_CAPABILITY);
           lineageCapable = ready.serverCapabilities.includes(SYNC_LINEAGE_CAPABILITY);
-          this.update({ savedWorkspacesAvailable: ready.serverCapabilities.includes(SAVED_WORKSPACES_CAPABILITY), screenFlightAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_FLIGHT_CAPABILITY), workbenchDesignShareAvailable:ready.serverCapabilities.includes(WORKBENCH_DESIGN_SHARE_CAPABILITY), workbenchDesignCommentsAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_COMMENTS_CAPABILITY), workbenchDesignHistoryAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_HISTORY_CAPABILITY), workbenchSlidesAvailable: ready.serverCapabilities.includes(WORKBENCH_SLIDES_CAPABILITY), screenQualityAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_QUALITY_CAPABILITY), workbenchDesignOpenAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_OPEN_CAPABILITY), workbenchDesignAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_CAPABILITY), workbenchAvailable: ready.serverCapabilities.includes(WORKBENCH_CAPABILITY), workbenchMarkdownAvailable: ready.serverCapabilities.includes(WORKBENCH_MARKDOWN_CAPABILITY), historyAvailable: ready.serverCapabilities.includes(CONVERSATION_HISTORY_CAPABILITY), sideAvailable: ready.serverCapabilities.includes("conversations.side.v1"), engineTasksAvailable: ready.serverCapabilities.includes("conversations.tasks.v1"), botCommsAvailable: ready.serverCapabilities.includes(CONVERSATION_BOT_COMMS_CAPABILITY), piSessionAvailable: ready.serverCapabilities.includes("pi.session.v1") });screenUdpBoostAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_UDP_BOOST_CAPABILITY), 
+          this.update({ savedWorkspacesAvailable: ready.serverCapabilities.includes(SAVED_WORKSPACES_CAPABILITY), screenFlightAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_FLIGHT_CAPABILITY), workbenchDesignShareAvailable:ready.serverCapabilities.includes(WORKBENCH_DESIGN_SHARE_CAPABILITY), workbenchDesignCommentsAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_COMMENTS_CAPABILITY), workbenchDesignHistoryAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_HISTORY_CAPABILITY), workbenchSlidesAvailable: ready.serverCapabilities.includes(WORKBENCH_SLIDES_CAPABILITY), screenQualityAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_QUALITY_CAPABILITY), workbenchDesignOpenAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_OPEN_CAPABILITY), workbenchDesignAvailable: ready.serverCapabilities.includes(WORKBENCH_DESIGN_CAPABILITY), workbenchAvailable: ready.serverCapabilities.includes(WORKBENCH_CAPABILITY), workbenchMarkdownAvailable: ready.serverCapabilities.includes(WORKBENCH_MARKDOWN_CAPABILITY), historyAvailable: ready.serverCapabilities.includes(CONVERSATION_HISTORY_CAPABILITY), sideAvailable: ready.serverCapabilities.includes("conversations.side.v1"), engineTasksAvailable: ready.serverCapabilities.includes("conversations.tasks.v1"), botCommsAvailable: ready.serverCapabilities.includes(CONVERSATION_BOT_COMMS_CAPABILITY), piSessionAvailable: ready.serverCapabilities.includes("pi.session.v1"),
+            screenQhdAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_QHD_CAPABILITY),
+            screenUdpBoostAvailable: ready.serverCapabilities.includes(REMOTE_SCREEN_UDP_BOOST_CAPABILITY) });
           this.pendingSync = new Set(ready.conversations.map(c => c.id));
           this.update({ syncProgress: { completed: 0, total: ready.conversations.length, indeterminate: !this.independentSync } }); handshakeState = "ready";
           // Identity metadata is also needed while draining received read events
@@ -1261,7 +1266,19 @@ export class HubConnection {
   }
   async clearMessagesBatch(conversationId: string, throughId: string) {
     if (!this.state.messageClearAvailable || this.isReadOnly) throw new Error("message_clear_unavailable");
-    const result = clearMessagesResultSchema.parse(await this.http(`/api/conversations/${conversationId}/messages/clear`, { method: "POST", body: JSON.stringify({ throughId }), signal: timeoutSignal(20_000) }));
+    const epoch = this.httpEpoch, timeout = timeoutSignal(20_000);
+    const response = await this.http(`/api/conversations/${conversationId}/messages/clear`, {
+      method: "POST", body: JSON.stringify({ throughId }), signal: timeout,
+    }).catch(error => {
+      // A transport reset aborts the old HTTP epoch before the reply arrives.
+      // Only this idempotent operation can continue on the same reviewed cutoff.
+      if (epoch?.signal.aborted && !timeout.aborted && !this.closed && !this.isReadOnly
+        && error instanceof DOMException && error.name === "AbortError") {
+        throw new HubHttpError(0, "message_clear_transport_interrupted");
+      }
+      throw error;
+    });
+    const result = clearMessagesResultSchema.parse(response);
     this.invalidateCachedMessages(conversationId);
     return result;
   }
@@ -1704,8 +1721,10 @@ export class HubConnection {
    * parses the reply as a Mac's and would fail on all of it); a Host from
    * before Windows targets ignores the query. `includeUdpStatus=1` is added
    * only when the Host advertises `REMOTE_SCREEN_UDP_BOOST_CAPABILITY`. */
+  // Older clients parse terminal session replies strictly. Request the
+  // interrupt capability explicitly and accept replies from older Hosts.
   async terminalStatus(signal?: AbortSignal) {
-    return terminalStatusSchema.parse(await this.httpRequest(HOST_TERMINAL_STATUS_PATH, { signal }, { ms: 10_000, code: "terminal_request_timeout" }));
+    return terminalStatusSchema.parse(await this.httpRequest(`${HOST_TERMINAL_STATUS_PATH}?includeInterrupt=1`, { signal }, { ms: 10_000, code: "terminal_request_timeout" }));
   }
   async terminalConfigure(raw: TerminalConfigure) {
     return this.duringMutation(async () => {
@@ -1721,12 +1740,12 @@ export class HubConnection {
     });
   }
   async terminalList(conversationId: string, signal?: AbortSignal) {
-    const res = await this.httpRequest<{ sessions: unknown[] }>(`${HOST_TERMINALS_PATH}?conversationId=${encodeURIComponent(conversationId)}`, { signal }, { ms: 10_000, code: "terminal_request_timeout" });
+    const res = await this.httpRequest<{ sessions: unknown[] }>(`${HOST_TERMINALS_PATH}?conversationId=${encodeURIComponent(conversationId)}&includeInterrupt=1`, { signal }, { ms: 10_000, code: "terminal_request_timeout" });
     return z.array(terminalSessionInfoSchema).parse(res.sessions);
   }
   async terminalCreate(input: TerminalCreate, signal?: AbortSignal) {
     const body = JSON.stringify(terminalCreateSchema.parse(input));
-    const res = await this.httpRequest<{ terminal: unknown }>(HOST_TERMINALS_PATH, { method: "POST", body, signal }, { ms: 15_000, code: "terminal_request_timeout" });
+    const res = await this.httpRequest<{ terminal: unknown }>(`${HOST_TERMINALS_PATH}?includeInterrupt=1`, { method: "POST", body, signal }, { ms: 15_000, code: "terminal_request_timeout" });
     return terminalSessionInfoSchema.parse(res.terminal);
   }
   async terminalReadOutput(id: string, after: number, wait = 0, signal?: AbortSignal) {
@@ -1743,7 +1762,7 @@ export class HubConnection {
     await this.httpRequest(`${HOST_TERMINALS_PATH}/${encodeURIComponent(id)}`, { method: "DELETE" }, { ms: 10_000, code: "terminal_request_timeout" });
   }
   async screenStatus() {
-    return screenStatusSchema.parse(await this.screenRequest(this.state.screenUdpBoostAvailable ? "/api/screens/status?includeWindows=1&includeUdpStatus=1" : "/api/screens/status?includeWindows=1"));
+    return screenStatusSchema.parse(await this.screenRequest(this.state.screenUdpBoostAvailable ? "/api/screens/status?includeWindows=1&includeUdpStatus=1&screenRtc=1" : "/api/screens/status?includeWindows=1"));
   }
   async screenConfigure(raw: ScreenConfigure) {
     return this.duringMutation(async () => {
@@ -1763,11 +1782,25 @@ export class HubConnection {
     const route = this.state.route, epoch = this.httpEpoch;
     if (!route || !this.identity.hubPublicKey) throw new Error("screen_host_offline");
     const openStartMs = Date.now(), openMonoStart = performance.now();
-    const join = screenJoinSchema.parse(await this.screenRequest("/api/screens/sessions?includeWindows=1", { method: "POST", body: JSON.stringify(input) }));
+    const rtc = canReceiveScreenRtc() && await screenViewerRtcAvailable();
+    const join = screenJoinSchema.parse(await this.screenRequest(`/api/screens/sessions?includeWindows=1${rtc ? "&screenRtc=1" : ""}`, { method: "POST", body: JSON.stringify(input) }));
     const openEndMs = Date.now(), openMonoRtt = Math.max(0, performance.now() - openMonoStart);
     const serverTimeOffsetMs = estimateServerTimeOffset(join.serverTime, openStartMs, openEndMs, openMonoRtt);
     if (this.closed || epoch !== this.httpEpoch || this.state.route?.url !== route.url) { void this.screenStop(join.session.id).catch(() => undefined); throw new Error("screen_route_changed"); }
-    return { join, network: { url: route.url, publicKey: this.identity.hubPublicKey, ...routeTrust(route.url, this.identity.hubPublicKey) }, serverTimeOffsetMs };
+    const identity = this.identity, hubKey = identity.hubPublicKey!;
+    const current = () => { if (this.closed || epoch !== this.httpEpoch || this.state.route?.url !== route.url) throw new Error("screen_route_changed"); };
+    const rtcSignaling: ScreenRtcSignaling | undefined = join.rtc && rtc ? {
+      request: (request, signal) => { current(); return this.screenRequest("/api/screens/rtc", { method: "POST", body: JSON.stringify(request), signal }); },
+      signOffer: async (scope, nonce, mode, sdp) => {
+        current();
+        const text = new TextEncoder().encode(screenRtcOfferText({ sessionId: scope.id, generation: scope.generation, deviceId: identity.deviceId, nonce, mode, sdp }));
+        const bytes = sha256(text);
+        const digest = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+        const sig = await signChallenge(identity, nonce, digest); current(); return sig;
+      },
+      verifyAnswer: (text, signature) => { current(); return verifyEd25519(hubKey, signature, new TextEncoder().encode(text)); },
+    } : undefined;
+    return { join, network: { url: route.url, publicKey: hubKey, ...routeTrust(route.url, hubKey) }, serverTimeOffsetMs, rtcSignaling };
   }
   async screenStop(sessionId?: string) { return this.screenRequest("/api/screens/stop", { method: "POST", body: JSON.stringify({ sessionId }) }); }
 

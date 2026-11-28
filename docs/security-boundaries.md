@@ -854,6 +854,18 @@ there is no clipboard synchronization. Each session has a byte budget; only a
 viewer whose own address is on the local network (not loopback, not Tailscale)
 gets the larger one.
 
+The opt-in UDP transport uses this same screen session. A fresh enrolled-device
+signature binds the offered DTLS fingerprint and SDP to the viewer and its
+attempt. The Hub signs the answer with its pinned identity and binds the reply
+to both descriptions and the target desktop. The target service gets SDP over
+its authenticated local socket. A control lease over UDP requires a confirmed
+recent RTP frame from the same capture generation and geometry. Switching
+transport retires the old control lease. The VPS receives only encrypted
+datagrams for the two allocations in a short-lived per-Host grant. Its
+authenticated tunnel endpoint issues and revokes the pair; its limits and
+accounting apply across each Host's allocations.
+[UDP transport and verification](client/screen-udp-transport.md).
+
 On the target, input runs with the App's own rights. macOS requires the
 user-granted Screen Recording, Accessibility and Input Monitoring permissions.
 Windows input runs at the App's integrity level, without elevation or desktop
@@ -1156,7 +1168,7 @@ sweep reaps running shells after an explicit idle timeout ceiling (default 2
 hours without terminal I/O, configurable via `TAROBOT_TERMINAL_IDLE_TIMEOUT_MS`
 between 1 minute and 24 hours).
 
-Platform limit: without bundled `node-pty` (ConPTY), Windows falls back to a
+If the Windows Host cannot start the bundled ConPTY launcher, it falls back to a
 pipe-backed shell that lacks a PTY, so `Ctrl+C` (`SIGINT`) cannot be delivered
 cleanly to foreground commands. See
 [terminal packaging and runtime notes](client/terminal-packaging.md).

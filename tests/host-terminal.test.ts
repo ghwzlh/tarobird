@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -87,6 +87,60 @@ function isPidAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+const windows = process.platform === "win32";
+const probeScript = "terminal-probe.cjs";
+
+function windowsProbe(action: string): string {
+  const invoke = /powershell|pwsh/i.test(process.env.ComSpec || "powershell.exe") ? "& " : "";
+  return `${invoke}"${process.execPath}" .\\${probeScript} ${action}\r`;
+}
+
+async function installWindowsProbe(workspace: string) {
+  if (!windows) return;
+  // Keep expected markers out of the typed command so PTY echo can't satisfy an assertion.
+  await writeFile(path.join(workspace, probeScript), `
+    const fs = require("node:fs");
+    switch (process.argv[2]) {
+      case "ready": console.log("POLL_READY"); break;
+      case "secret": console.log("POST_REVOKE_SECRET"); break;
+      case "cwd": console.log("TAROBIRD_TERM_OK", process.cwd()); break;
+      case "size": console.log("TERMINAL_SIZE=" + process.stdout.getWindowSize().join("x")); break;
+      case "recover": console.log("CTRL_C_RECOVERED"); break;
+      case "unicode": console.log("你好世界🚀"); break;
+      case "hold":
+        console.log("SHELL_PID=" + process.ppid + " CHILD_PID=" + process.pid);
+        setInterval(() => {}, 1000);
+        break;
+      case "interrupt":
+        setTimeout(() => {
+          fs.writeFileSync("interrupt-finished", "1");
+          console.log("SHOULD_NOT_RUN");
+        }, 5000);
+        fs.writeFileSync("interrupt-pid", String(process.pid));
+        break;
+      case "pipe-input":
+        process.stdin.on("data", (bytes) => fs.appendFileSync("pipe-input", bytes));
+        process.stdin.on("end", () => console.log("PIPE_EOF"));
+        fs.writeFileSync("pipe-pid", String(process.pid));
+        break;
+    }
+  `);
+}
+
+async function readProbe(workspace: string, filename: string): Promise<string | undefined> {
+  try {
+    return await readFile(path.join(workspace, filename), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function probePid(workspace: string, filename: string): Promise<number> {
+  await expect.poll(() => readProbe(workspace, filename), { timeout: 4000 }).toMatch(/^\d+$/);
+  return Number(await readProbe(workspace, filename));
 }
 
 describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#100)", () => {
@@ -260,6 +314,7 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
     const stateDir = path.join(tempRoot, "hub-revocation");
     const botWorkspace = path.join(tempRoot, "revocation-workspace");
     await mkdir(botWorkspace, { recursive: true });
+    await installWindowsProbe(botWorkspace);
     await mkdir(path.join(stateDir, "bots", "bot_rev"), { recursive: true });
     await writeFile(path.join(stateDir, "bots", "bot_rev", "config.json"), JSON.stringify({ engine: "codex", workspacePath: botWorkspace }));
 
@@ -295,7 +350,7 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
       await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${termId}/input`, {
         method: "POST",
         headers: { Authorization: `Bearer ${devA.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ data: "echo POLL_\"READY\"\r" }),
+        body: JSON.stringify({ data: windows ? windowsProbe("ready") : "echo POLL_\"READY\"\r" }),
       });
       let syncedSeq = 0;
       let syncedOut = "";
@@ -307,17 +362,28 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
         syncedOut += res.chunks.map((c) => c.data).join("");
       }
       expect(syncedOut).toContain("POLL_READY");
-      // Drain any trailing prompt chunk so the shell is quiescent
-      const quiet = await (await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${termId}/output?after=${syncedSeq}&wait=250`, {
+      // Wait out trailing output (Windows can emit multiple prompt updates).
+      const drain = async () => (await (await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${termId}/output?after=${syncedSeq}&wait=250`, {
         headers: { Authorization: `Bearer ${devB.token}` },
-      })).json() as { seq: number };
-      syncedSeq = quiet.seq;
+      })).json() as { seq: number }).seq;
+      if (windows) {
+        await expect.poll(async () => {
+          const next = await drain();
+          const quiet = next === syncedSeq;
+          syncedSeq = next;
+          return quiet;
+        }, { timeout: 4000 }).toBe(true);
+      } else {
+        syncedSeq = await drain();
+      }
 
       // Start an in-flight 6s long-poll from devB
+      let pollSettled = false;
       const pollPromise = fetch(`${hub.url}${HOST_TERMINALS_PATH}/${termId}/output?after=${syncedSeq}&wait=6000`, {
         headers: { Authorization: `Bearer ${devB.token}` },
-      });
+      }).finally(() => { pollSettled = true; });
       await new Promise((r) => setTimeout(r, 120));
+      if (windows) expect(pollSettled).toBe(false);
 
       // Revoke devB's terminal grant, then produce secret output on devA's terminal
       const revokeB = await signTerminalConfigure(hub, devA, {
@@ -334,13 +400,19 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
       await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${termId}/input`, {
         method: "POST",
         headers: { Authorization: `Bearer ${devA.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ data: "echo POST_REVOKE_SECRET\r" }),
+        body: JSON.stringify({ data: windows ? windowsProbe("secret") : "echo POST_REVOKE_SECRET\r" }),
       });
 
       const pollRes = await pollPromise;
       const pollText = await pollRes.text();
       expect(pollRes.status).toBe(403);
       expect(pollText).not.toContain("POST_REVOKE_SECRET");
+      if (windows) {
+        await expect.poll(async () => (await (await fetch(
+          `${hub.url}${HOST_TERMINALS_PATH}/${termId}/output?after=0`,
+          { headers: { Authorization: `Bearer ${devA.token}` } },
+        )).text()).includes("POST_REVOKE_SECRET"), { timeout: 4000 }).toBe(true);
+      }
 
       // Simulate external CLI revocation directly in SQLite (no auth.onRevoke fired)
       await hub.store.db.run("UPDATE devices SET revoked=1 WHERE id=?", [devA.deviceId]);
@@ -360,54 +432,57 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
     const stateDir = path.join(tempRoot, "hub-shutdown");
     const botWorkspace = path.join(tempRoot, "shutdown-workspace");
     await mkdir(botWorkspace, { recursive: true });
+    await installWindowsProbe(botWorkspace);
     await mkdir(path.join(stateDir, "bots", "bot_sd"), { recursive: true });
     await writeFile(path.join(stateDir, "bots", "bot_sd", "config.json"), JSON.stringify({ engine: "codex", workspacePath: botWorkspace }));
 
     const spawnedPids: number[] = [];
     const hub = await HubServer.start({ stateDir });
-    await hub.store.db.run("INSERT INTO bots(id,name,engine,secret_hash,online) VALUES('bot_sd','SD','codex','h',1)");
-    const conv = await hub.store.createConversation("owner", ["bot_sd"], "Shutdown Chat", "conv_sd", { type: "direct" });
-    const ownerDev = await issueDeviceSession(hub, "sd_mac", "owner", { localController: true });
-    const enable = await signTerminalConfigure(hub, ownerDev, {
-      expectedRevision: 0,
-      enabled: true,
-      grants: [{ deviceId: ownerDev.deviceId, publicKey: ownerDev.pubB64 }],
-    });
-    expect((await fetch(hub.url + HOST_TERMINAL_CONFIGURE_PATH, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(enable),
-    })).status).toBe(200);
+    try {
+      await hub.store.db.run("INSERT INTO bots(id,name,engine,secret_hash,online) VALUES('bot_sd','SD','codex','h',1)");
+      const conv = await hub.store.createConversation("owner", ["bot_sd"], "Shutdown Chat", "conv_sd", { type: "direct" });
+      const ownerDev = await issueDeviceSession(hub, "sd_mac", "owner", { localController: true });
+      const enable = await signTerminalConfigure(hub, ownerDev, {
+        expectedRevision: 0,
+        enabled: true,
+        grants: [{ deviceId: ownerDev.deviceId, publicKey: ownerDev.pubB64 }],
+      });
+      expect((await fetch(hub.url + HOST_TERMINAL_CONFIGURE_PATH, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(enable),
+      })).status).toBe(200);
 
-    const created = await (await fetch(hub.url + HOST_TERMINALS_PATH, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ conversationId: conv.id }),
-    })).json() as { terminal: { id: string } };
+      const created = await (await fetch(hub.url + HOST_TERMINALS_PATH, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId: conv.id }),
+      })).json() as { terminal: { id: string } };
 
-    // Ask shell to report its own PID
-    await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${created.terminal.id}/input`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ data: "echo SHELL_PID=$$\r" }),
-    });
-    let output = "";
-    let pidSeq = 0;
-    for (let i = 0; i < 20 && !/SHELL_PID=(\d+)/.test(output); i++) {
-      const res = await (await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${created.terminal.id}/output?after=${pidSeq}&wait=400`, {
-        headers: { Authorization: `Bearer ${ownerDev.token}` },
-      })).json() as { seq: number; chunks: Array<{ data: string }> };
-      pidSeq = res.seq;
-      output += res.chunks.map((c) => c.data).join("");
+      // On Windows the foreground probe reports both its own PID and its parent shell PID.
+      await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${created.terminal.id}/input`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ data: windows ? windowsProbe("hold") : "echo SHELL_PID=$$\r" }),
+      });
+      let output = "";
+      let pidSeq = 0;
+      const pidPattern = windows ? /SHELL_PID=(\d+) CHILD_PID=(\d+)/ : /SHELL_PID=(\d+)/;
+      for (let i = 0; i < 20 && !pidPattern.test(output); i++) {
+        const res = await (await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${created.terminal.id}/output?after=${pidSeq}&wait=400`, {
+          headers: { Authorization: `Bearer ${ownerDev.token}` },
+        })).json() as { seq: number; chunks: Array<{ data: string }> };
+        pidSeq = res.seq;
+        output += res.chunks.map((c) => c.data).join("");
+      }
+      const pidMatch = pidPattern.exec(output);
+      expect(pidMatch).not.toBeNull();
+      spawnedPids.push(...pidMatch!.slice(1).map(Number));
+      for (const pid of spawnedPids) expect(isPidAlive(pid)).toBe(true);
+    } finally {
+      await hub.close();
     }
-    const pidMatch = /SHELL_PID=(\d+)/.exec(output);
-    expect(pidMatch).not.toBeNull();
-    const shellPid = Number(pidMatch![1]);
-    spawnedPids.push(shellPid);
-    expect(isPidAlive(shellPid)).toBe(true);
-
-    // Close Hub and confirm shell PID is dead immediately after close() resolves
-    await hub.close();
+    // The shell and foreground process must already be gone when close resolves.
     for (const pid of spawnedPids) {
       expect(isPidAlive(pid)).toBe(false);
     }
@@ -424,10 +499,11 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
     }
   }, 20_000);
 
-  it("handles natural exit audits, non-exhaustion of exited slots, workspace fail-closed + archived rejection, and real PTY Ctrl+C/resize/Ctrl+D", async () => {
+  it("handles natural exit audits, non-exhaustion of exited slots, workspace fail-closed + archived rejection, and interactive terminal interrupt/resize", async () => {
     const stateDir = path.join(tempRoot, "hub-terminal");
     const botWorkspace = path.join(tempRoot, "project-workspace");
     await mkdir(botWorkspace, { recursive: true });
+    await installWindowsProbe(botWorkspace);
     await mkdir(path.join(stateDir, "bots", "bot_dev"), { recursive: true });
     await writeFile(path.join(stateDir, "bots", "bot_dev", "config.json"), JSON.stringify({ engine: "codex", workspacePath: botWorkspace }));
 
@@ -506,6 +582,16 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
       expect(create1.terminal.cwd).toBe(botWorkspace);
       expect(create1.terminal.running).toBe(true);
 
+      expect(create1.terminal).not.toHaveProperty("supportsInterrupt");
+      const terminalList = `${hub.url}${HOST_TERMINALS_PATH}?conversationId=${conv.id}`;
+      const readTerminals = async (query = "") => (await (await fetch(terminalList + query, {
+        headers: { Authorization: `Bearer ${ownerDev.token}` },
+      })).json()).sessions;
+      expect((await readTerminals()).find((term: { id: string }) => term.id === create1.terminal.id)).not.toHaveProperty("supportsInterrupt");
+      const supportsInterrupt = !windows || create1.terminal.backend !== "pipe";
+      expect((await readTerminals("&includeInterrupt=1")).find((term: { id: string }) => term.id === create1.terminal.id))
+        .toMatchObject({ supportsInterrupt });
+
       const create2 = await (await fetch(hub.url + HOST_TERMINALS_PATH, {
         method: "POST",
         headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
@@ -517,7 +603,7 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
       await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${create1.terminal.id}/input`, {
         method: "POST",
         headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ data: "pwd && echo TAROBIRD_\"TERM_OK\"\r" }),
+        body: JSON.stringify({ data: windows ? windowsProbe("cwd") : "pwd && echo TAROBIRD_\"TERM_OK\"\r" }),
       });
 
       let collected = "";
@@ -532,24 +618,36 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
       expect(collected).toContain("TAROBIRD_TERM_OK");
       expect(collected).toContain(path.basename(botWorkspace));
 
-      // 5. Verify Ctrl+C interrupts sleep 5 and shell stays interactive
-      await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${create1.terminal.id}/input`, {
+      const size = { cols: 96, rows: 25 };
+      expect((await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${create1.terminal.id}/resize`, {
         method: "POST",
         headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ data: "sleep 5 && echo SHOULD_\"NOT_RUN\"\r" }),
-      });
-      await new Promise((r) => setTimeout(r, 250));
-      await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${create1.terminal.id}/input`, {
+        body: JSON.stringify(size),
+      })).status).toBe(200);
+      expect((await readTerminals()).find((term: { id: string }) => term.id === create1.terminal.id))
+        .toMatchObject(size);
+
+      const write = (data: string) => fetch(`${hub.url}${HOST_TERMINALS_PATH}/${create1.terminal.id}/input`, {
         method: "POST",
         headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ data: "\x03" }),
+        body: JSON.stringify({ data }),
       });
-      await new Promise((r) => setTimeout(r, 200));
-      await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${create1.terminal.id}/input`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${ownerDev.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ data: "echo CTRL_C_\"RECOVERED\"\r" }),
-      });
+      // A real Windows PTY must resize the console and interrupt the running child.
+      if (windows && supportsInterrupt) {
+        expect((await write(windowsProbe("size") + windowsProbe("interrupt"))).status).toBe(200);
+        const pid = await probePid(botWorkspace, "interrupt-pid");
+        expect(isPidAlive(pid)).toBe(true);
+        expect((await write("\x03")).status).toBe(200);
+        await expect.poll(() => isPidAlive(pid), { timeout: 4000 }).toBe(false);
+        expect(await readProbe(botWorkspace, "interrupt-finished")).toBeUndefined();
+      } else if (!windows) {
+        await write("sleep 5 && echo SHOULD_\"NOT_RUN\"\r");
+        await new Promise((r) => setTimeout(r, 250));
+        await write("\x03");
+        await new Promise((r) => setTimeout(r, 200));
+      }
+
+      await write(windows ? windowsProbe("recover") : "echo CTRL_C_\"RECOVERED\"\r");
       let afterCtrlC = "";
       for (let i = 0; i < 20 && !afterCtrlC.includes("CTRL_C_RECOVERED"); i++) {
         const out = await (await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${create1.terminal.id}/output?after=${seq1}&wait=400`, {
@@ -560,6 +658,9 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
       }
       expect(afterCtrlC).toContain("CTRL_C_RECOVERED");
       expect(afterCtrlC).not.toContain("SHOULD_NOT_RUN");
+      if (windows && supportsInterrupt) {
+        expect(afterCtrlC).toContain(`TERMINAL_SIZE=${size.cols}x${size.rows}`);
+      }
 
       // 6. Natural exit records terminal.closed (process_exited) without waiting for DELETE
       await fetch(`${hub.url}${HOST_TERMINALS_PATH}/${create2.terminal.id}/input`, {
@@ -697,34 +798,49 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
     }
   });
 
-  it("hardened pipe fallback preserves multi-byte UTF-8, interrupts children on Ctrl+C, and exits on Ctrl+D", async () => {
+  it("pipe fallback preserves UTF-8 and EOF, with platform-specific Ctrl+C behavior", async () => {
     const ws = path.join(tempRoot, "pipe-ws");
     await mkdir(ws, { recursive: true });
+    await installWindowsProbe(ws);
     const handle = await spawnPipeShell(ws, 80, 24);
+    let exitCode: number | null | undefined;
+    let foregroundPid: number | undefined;
     try {
       let out = "";
-      let exitCode: number | null | undefined;
       handle.onData((chunk) => { out += chunk; });
       handle.onExit((code) => { exitCode = code; });
 
       // Multi-byte UTF-8 + CRLF handling
-      handle.write("printf '你好世界🚀\\n'\r");
+      handle.write(windows ? windowsProbe("unicode") : "printf '你好世界🚀\\n'\r");
       for (let i = 0; i < 30 && !out.includes("你好世界🚀"); i++) {
         await new Promise((r) => setTimeout(r, 50));
       }
       expect(out).toContain("你好世界🚀");
 
-      // Ctrl+C interrupts child sleep without killing shell
-      handle.write("sleep 5 && echo PIPE_SHOULD_NOT_RUN\r");
-      await new Promise((r) => setTimeout(r, 200));
-      handle.write("\x03");
-      await new Promise((r) => setTimeout(r, 200));
-      handle.write("echo PIPE_AFTER_INT\r");
-      for (let i = 0; i < 30 && !out.includes("PIPE_AFTER_INT"); i++) {
-        await new Promise((r) => setTimeout(r, 50));
+      if (windows) {
+        // A Windows pipe has no console resize or SIGINT. It strips Ctrl+C and
+        // still forwards subsequent input with CRLF to the actual foreground child.
+        expect(handle.resize).toBeUndefined();
+        handle.write(windowsProbe("pipe-input"));
+        foregroundPid = await probePid(ws, "pipe-pid");
+        expect(isPidAlive(foregroundPid)).toBe(true);
+        handle.write("\x03");
+        handle.write("PIPE_AFTER_INT\r");
+        await expect.poll(() => readProbe(ws, "pipe-input"), { timeout: 4000 }).toBe("PIPE_AFTER_INT\r\n");
+        expect(isPidAlive(foregroundPid)).toBe(true);
+      } else {
+        // Ctrl+C interrupts child sleep without killing shell
+        handle.write("sleep 5 && echo PIPE_SHOULD_NOT_RUN\r");
+        await new Promise((r) => setTimeout(r, 200));
+        handle.write("\x03");
+        await new Promise((r) => setTimeout(r, 200));
+        handle.write("echo PIPE_AFTER_INT\r");
+        for (let i = 0; i < 30 && !out.includes("PIPE_AFTER_INT"); i++) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        expect(out).toContain("PIPE_AFTER_INT");
+        expect(out).not.toContain("PIPE_SHOULD_NOT_RUN");
       }
-      expect(out).toContain("PIPE_AFTER_INT");
-      expect(out).not.toContain("PIPE_SHOULD_NOT_RUN");
 
       // Ctrl+D sends EOF and exits cleanly
       handle.write("\x04");
@@ -732,8 +848,12 @@ describe("Host terminal ANSI parser, security, lifecycle, PTY, and workspace (#1
         await new Promise((r) => setTimeout(r, 50));
       }
       expect(exitCode).toBe(0);
+      if (foregroundPid !== undefined) {
+        expect(out).toContain("PIPE_EOF");
+        expect(isPidAlive(foregroundPid)).toBe(false);
+      }
     } finally {
-      await handle.kill();
+      if (!windows || exitCode === undefined) await handle.kill();
     }
   }, 20_000);
 

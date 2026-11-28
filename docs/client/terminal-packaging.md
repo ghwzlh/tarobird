@@ -4,9 +4,9 @@
 
 `HubHostTerminal` (`src/hub/host-terminal.ts`) resolves shell backends in order:
 
-1. **`node-pty` (preferred for release packages)**: dynamically loaded when bundled with the Host runtime, providing full ConPTY support on Windows and native PTY support on macOS (`arm64` / `x64`) and Linux. Teardown terminates the full process tree via `killProcessTree`.
+1. **Native PTY**. On Windows the bundled `tarobot-host-launcher.exe --terminal` owns one ConPTY session per shell. A Windows Job Object owns the shell and its descendants. When the shell exits or the Host closes the session, the launcher drains the last output and releases the job and console. The existing protocol label for this backend is `node-pty`. On macOS and Linux the Host loads the optional `node-pty` module and uses `killProcessTree` on explicit close.
 2. **POSIX `pty-script` fallback (macOS / Linux)**: when `node-pty` is absent (e.g. source builds) and a real, non-shim `python3` binary is available on `PATH` (or via `xcode-select -p` on macOS, avoiding Apple's CLT prompt stub), allocates a real PTY via Python's stdlib `pty.openpty()` with `TIOCSWINSZ` + `SIGWINCH` live resizing, full `ISIG`/`VINTR` (`Ctrl+C`) and `EOF` (`Ctrl+D`) line discipline, and streaming `StringDecoder("utf8")` decoding.
-3. **Standard `pipe` shell fallback (Windows without `node-pty`, or POSIX without `python3`)**: spawns the configured shell (`$SHELL`, `powershell.exe -NoLogo -NoExit -Command -`, or `ComSpec`) with `windowsHide: true`, streaming `StringDecoder("utf8")` decoding, POSIX child-process `SIGINT` / EOF `stdin.end()` translation for `Ctrl+C` / `Ctrl+D`, CRLF normalization on Windows, and clean process-tree teardown via `killProcessTree`. Note that on Windows without `node-pty`, the pipe fallback lacks a PTY so `Ctrl+C` cannot be delivered cleanly.
+3. **Standard `pipe` shell fallback (Windows without a working ConPTY launcher, or POSIX without `python3`)**: spawns the configured shell (`$SHELL`, `powershell.exe -NoLogo -NoExit -Command -`, or `ComSpec`) with `windowsHide: true`, streaming `StringDecoder("utf8")` decoding, POSIX child-process `SIGINT` / EOF `stdin.end()` translation for `Ctrl+C` / `Ctrl+D`, CRLF normalization on Windows, and clean process-tree teardown via `killProcessTree`. Note that on Windows without a working ConPTY launcher, the pipe fallback lacks a PTY so `Ctrl+C` cannot be delivered cleanly.
 
 ## Packaging `node-pty` & Frontend Terminal Renderer
 
@@ -15,8 +15,7 @@ When bundling native/frontend packages into release builds:
 - **`node-pty` on macOS (`arm64` & `x64`)**:
   - Ship architecture-matched `pty.node` and `spawn-helper` binaries inside the unpacked app resources (`asarUnpack`).
   - Ensure `spawn-helper` retains executable permissions (`0755`) and is codesigned with the Hardened Runtime entitlement before notarizing the `.dmg` / `.app`.
-- **`node-pty` on Windows (`x64` / `arm64`)**:
-  - Ship the ConPTY native binaries (`conpty.node`, `conpty_console_list.node`, and `OpenConsole.exe` when applicable) unpacked from `app.asar`, signed with the Authenticode certificate alongside the desktop binary.
+- **Windows launcher**. The standalone and desktop Host packages carry `bin/tarobot-host-launcher.exe`. Use the bundled Node runtime to run `scripts/verify-standalone-pty.mjs` on Windows. It exercises the same native backend as the Host.
 - **Frontend renderer**:
   - The built-in renderer (`client/src/terminal-ansi.ts`) parses 16-color, 256-color, and 24-bit truecolor ANSI SGR, erase-in-line, backspaces, and carriage-return overwrites with zero extra npm dependencies. Release builds may optionally adopt `@xterm/xterm` when full interactive TUI emulation (e.g. `vim`, `htop`) is packaged.
 

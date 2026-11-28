@@ -89,6 +89,24 @@ test("TerminalPanel scopes tabs per conversation, prevents StrictMode double-spa
   expect(await page.evaluate(() => (window as any).terminalFixture.state.outputCalls.length)).toBe(callsAfter403);
 });
 
+test("TerminalPanel only sends Ctrl+C when the Host reports interrupt support", async ({ page }) => {
+  await page.goto(url("?no-interrupt=1"));
+  const panel = page.getByRole("complementary", { name: "主机终端", exact: true });
+  await expect(panel.getByRole("tab", { name: "zsh #1" })).toBeVisible();
+  const input = panel.getByLabel("终端命令输入", { exact: true });
+  await expect(input).toHaveAttribute("placeholder", "输入命令，按回车执行");
+  await expect(panel.getByRole("button", { name: "Ctrl+C", exact: true })).toHaveCount(0);
+  await input.press("Control+c");
+  expect(await page.evaluate(() => (window as any).terminalFixture.state.inputCalls)).toEqual([]);
+
+  await page.getByRole("button", { name: "Conv B", exact: true }).click();
+  await expect(panel.getByRole("tab", { name: "zsh #2" })).toBeVisible();
+  await panel.getByRole("button", { name: "Ctrl+C", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).terminalFixture.state.inputCalls)).toEqual([
+    { id: "term_b1", data: "\x03" },
+  ]);
+});
+
 test("HostTerminalSettings subscribes to connection status, formats platformName, excludes ungranted mobile devices, surfaces load errors, and reports busy state", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 700 });
   await page.goto(url());

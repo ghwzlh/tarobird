@@ -47,10 +47,10 @@
 .quota-overview-cols,.engine-quota .quota-overview-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(60px,140px) 44px minmax(0,104px);align-items:center;gap:12px;padding:0 14px;text-align:left}
 .quota-overview-cols{height:30px;font-size:11px;color:var(--muted);background:color-mix(in srgb,var(--surface) 45%,var(--bg));border-bottom:1px solid var(--border)}
 .quota-overview-cols span:nth-child(n+4){text-align:right}
-.engine-quota .quota-overview-row{width:100%;min-height:42px;border:0;border-radius:0;background:transparent;color:var(--text);font:inherit;cursor:pointer}
+.engine-quota .quota-overview-row{width:100%;min-height:44px;padding-block:5px;border:0;border-radius:0;background:transparent;color:var(--text);font:inherit;cursor:pointer}
 .engine-quota .quota-overview-row:hover{background:var(--hover)}
 .quota-overview-row+.quota-overview-row{border-top:1px solid var(--border)}
-.quota-overview-bot{display:flex;align-items:baseline;gap:6px;min-width:0}
+.quota-overview-bot{display:flex;flex-direction:column;gap:1px;min-width:0;line-height:1.25}
 .quota-overview-bot strong{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .quota-overview-bot small,.quota-overview-window,.quota-overview-reset{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .quota-overview-reset{text-align:right}
@@ -85,4 +85,17 @@
   .quota-overview-bot{grid-area:bot}.quota-overview-window{grid-area:window}.quota-overview-row .quota-meter{grid-area:bar}.quota-overview-pct{grid-area:pct}.quota-overview-reset{display:none}
   .engine-quota button{min-height:44px}
   .quota-card{padding:14px}
+  /* Phone (owner-picked mockup 26 B): pool name and model count share a line; each window is two lines,
+     name · time to reset · percent, then a full-width bar. The exact reset date stays in the countdown's title. */
+  .quota-pool{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:8px}
+  .quota-pool>h5{margin:0 0 8px;font-size:13px;color:var(--text)}
+  .quota-pool>.quota-pool-models{margin:0 0 8px}
+  .quota-pool>:not(h5):not(.quota-pool-models){flex-basis:100%}
+  .quota-window{grid-template-columns:minmax(0,max-content) minmax(0,1fr) auto;grid-template-areas:"name meta value" "meter meter meter";gap:8px 10px;padding:12px 14px}
+  .quota-window-name{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
+  .quota-window-primary{font-size:15px}
+  .quota-window .quota-meter{height:5px}
+  .quota-window-meta{flex-wrap:nowrap;overflow:hidden}
+  .quota-window-meta>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .quota-window-meta>.quota-reset-exact{display:none}
 }

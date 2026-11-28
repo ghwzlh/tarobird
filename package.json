@@ -147,5 +147,8 @@
     "omp-state-v1",
     "cursor-state-v1",
     "windows-state-admission-v1"
-  ]
+  ],
+  "optionalDependencies": {
+    "node-pty": "1.2.0-beta.6"
+  }
 }

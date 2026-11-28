@@ -4,9 +4,10 @@ import { PiRpcCommandError, PiStartupError } from "../codex/pi-rpc-client.js";
 import { OmpRpcCommandError, OmpStartupError } from "../codex/omp-rpc-client.js";
 import { OmpFrameError, OmpProtocolVersionError } from "../codex/omp-rpc-protocol.js";
 import { CodexThreadMissingError } from "../codex/app-server-adapter.js";
+import { ClaudeTurnWorkspaceUnavailableError } from "../runtime/conversation-resume.js";
 import { archiveReadErrorMessage } from "../runtime/zip-archive.js";
 import { classifyFailure, extractQuotaResetHint, renderEngineSettingsError, renderEngineBusyError, renderMalformedToolInputError, renderDeepSeekOfficeTimeout, renderPiProviderFailure } from "../runtime/error-classification.js";
-import { EngineCancellationUnconfirmedError, EngineContextCompactionPendingError, EngineIncompleteResponseError, EngineStopTooLateError } from "../codex/adapter.js";
+import { AntigravityCommandStreamInterruptedError, EngineCancellationUnconfirmedError, EngineContextCompactionPendingError, EngineIncompleteResponseError, EngineStopTooLateError } from "../codex/adapter.js";
 import { formatCoreFileSize, isCoreAttachmentTooLargeError } from "./files.js";
 import { isChineseLocale, type Locale } from "../runtime/locale.js";
 import { hostT } from "../locales/index.js";
@@ -61,6 +62,7 @@ export function renderCoreUserFacingError(
   phase: "prepare" | "engine" | "tool",
   locale: Locale = "zh",
 ): string {
+  if (error instanceof ClaudeTurnWorkspaceUnavailableError) return hostT(locale, "为恢复 Claude 会话选用的工作区不可用。请恢复原文件夹或修复主机对已配置文件夹的访问权限，然后重试。如需使用其他文件夹，请选择有效的工作区新建对话，再用 /resume 绑定同一个 Claude 会话。");
   if (error instanceof SessionHistoryPendingError) return hostT(locale, "上一次历史操作的结果尚未确认，请先在会话历史操作中核对结果，再继续。对话和文件已保留。");
   if (error instanceof EngineHistoryBusyError) return hostT(locale, "会话历史操作仍在处理中，请等待结果确认后再发送消息。");
   if (error instanceof CodexThreadMissingError) return hostT(locale, "主机上找不到对应的 Codex 原生会话，本次目标操作未执行。App 消息记录仍可查看，请检查主机上的 Codex 历史，恢复原会话或选择其他会话。");
@@ -80,6 +82,7 @@ export function renderCoreUserFacingError(
     return cause + detail;
   }
   if (error instanceof EngineRecoveryExhaustedError) return hostT(locale, "模型服务仍未恢复，本轮自动恢复已结束。原会话和已完成的工作已保留；服务恢复后发送“继续”，即可接着处理未完成的任务。");
+  if (error instanceof AntigravityCommandStreamInterruptedError) return hostT(locale, "Antigravity 在命令仍处于运行状态时停止返回进度，回答可能不完整。原会话已保留。请先核对命令结果，系统未自动重发请求。");
   if (error instanceof EngineIncompleteResponseError && error.reason === "interrupted") {
     // Rewind is offered only when the adapter's native history can drop the
     // refused input; the App still shows the action only where it applies.

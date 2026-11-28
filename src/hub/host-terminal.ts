@@ -26,6 +26,9 @@ import { killProcessTree } from "../codex/process-tree.js";
 import { loadInstanceConfig, resolveInstanceWorkspacePath } from "../state/instance-config.js";
 import { hashSecret, type AuthSession, type HubAuth } from "./auth.js";
 import { HubError, type Device, type HubStore } from "./store.js";
+import { createBufferedProcessEmitter, MAX_SCROLLBACK_BYTES, spawnNativeTerminal, type TerminalProcessHandle } from "./native-terminal.js";
+
+export type { TerminalProcessHandle } from "./native-terminal.js";
 
 const TERMINAL_POLICY_KEY = "terminal-policy:v1";
 const TERMINAL_LAST_COMMAND_KEY = "terminal-command:v1";
@@ -33,7 +36,6 @@ const MAX_TERMINALS_PER_CONVERSATION = 8;
 const MAX_TOTAL_TERMINALS = 24;
 const MAX_EXITED_TERMINALS = 32;
 const EXITED_SESSION_TTL_MS = 5 * 60_000;
-const MAX_SCROLLBACK_BYTES = 256 * 1024;
 const MAX_LONG_POLL_MS = 8_000;
 export const DEFAULT_TERMINAL_IDLE_TIMEOUT_MS = 2 * 60 * 60_000;
 export const MIN_TERMINAL_IDLE_TIMEOUT_MS = 60_000;
@@ -198,17 +200,6 @@ _, status = os.waitpid(pid, 0)
 exit_from_status(status)
 `;
 
-export interface TerminalProcessHandle {
-  pid?: number;
-  shell: string;
-  backend: "node-pty" | "pty-script" | "pipe";
-  write(data: string): void;
-  resize?(cols: number, rows: number): void;
-  kill(): Promise<void>;
-  onData(listener: (chunk: string) => void): void;
-  onExit(listener: (code: number | null) => void): void;
-}
-
 export interface HostTerminalOptions {
   store: HubStore;
   auth: HubAuth;
@@ -255,49 +246,6 @@ function defaultShell(platform: NodeJS.Platform): { command: string; args: strin
   return { command: shell, args: ["-i"], label: path.basename(shell) };
 }
 
-function createBufferedProcessEmitter() {
-  const dataListeners = new Set<(chunk: string) => void>();
-  const exitListeners = new Set<(code: number | null) => void>();
-  const earlyChunks: string[] = [];
-  let earlyBytes = 0;
-  let exited = false;
-  let exitCode: number | null = null;
-
-  return {
-    emitData(text: string): void {
-      if (!text) return;
-      if (dataListeners.size === 0) {
-        const bytes = Buffer.byteLength(text, "utf8");
-        earlyChunks.push(text);
-        earlyBytes += bytes;
-        while (earlyBytes > MAX_SCROLLBACK_BYTES && earlyChunks.length > 1) {
-          earlyBytes -= Buffer.byteLength(earlyChunks.shift()!, "utf8");
-        }
-        return;
-      }
-      for (const cb of dataListeners) cb(text);
-    },
-    emitExit(code: number | null): void {
-      if (exited) return;
-      exited = true;
-      exitCode = code;
-      for (const cb of exitListeners) cb(code);
-    },
-    onData(cb: (chunk: string) => void): void {
-      dataListeners.add(cb);
-      if (earlyChunks.length > 0) {
-        const buffered = earlyChunks.splice(0);
-        earlyBytes = 0;
-        for (const chunk of buffered) cb(chunk);
-      }
-    },
-    onExit(cb: (code: number | null) => void): void {
-      exitListeners.add(cb);
-      if (exited) cb(exitCode);
-    },
-  };
-}
-
 let cachedPython3Path: string | null | undefined;
 
 async function resolveRealPython3(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
@@ -341,51 +289,6 @@ function signalDirectDescendants(pid: number | undefined, signal: NodeJS.Signals
       }
     }
   });
-}
-
-async function trySpawnNodePty(cwd: string, cols: number, rows: number): Promise<TerminalProcessHandle | undefined> {
-  try {
-    const specifier = "node-pty";
-    const mod = await import(/* @vite-ignore */ specifier) as {
-      spawn?: (file: string, args: string[], opts: Record<string, unknown>) => {
-        pid: number;
-        write(data: string): void;
-        resize(cols: number, rows: number): void;
-        kill(): void;
-        onData(cb: (data: string) => void): void;
-        onExit(cb: (ev: { exitCode: number }) => void): void;
-      };
-    };
-    if (typeof mod.spawn !== "function") return undefined;
-    const { command, args, label } = defaultShell(process.platform);
-    const pty = mod.spawn(command, args, {
-      name: "xterm-256color",
-      cols,
-      rows,
-      cwd,
-      env: { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" },
-    });
-    const emitter = createBufferedProcessEmitter();
-    pty.onData((chunk) => emitter.emitData(chunk));
-    pty.onExit(({ exitCode }) => emitter.emitExit(exitCode));
-    return {
-      pid: pty.pid,
-      shell: label,
-      backend: "node-pty",
-      write: (data) => pty.write(data),
-      resize: (c, r) => pty.resize(c, r),
-      kill: async () => {
-        if (pty.pid) {
-          await killProcessTree(pty.pid).catch(() => undefined);
-        }
-        try { pty.kill(); } catch { /* already gone */ }
-      },
-      onData: (cb) => emitter.onData(cb),
-      onExit: (cb) => emitter.onExit(cb),
-    };
-  } catch {
-    return undefined;
-  }
 }
 
 export async function trySpawnPtyScript(cwd: string, cols: number, rows: number): Promise<TerminalProcessHandle | undefined> {
@@ -489,8 +392,8 @@ export async function spawnPipeShell(cwd: string, cols: number, rows: number): P
     write: (data) => {
       if (child.killed || !child.stdin?.writable) return;
       let payload = data;
-      if (!isWin && payload.includes("\x03")) {
-        signalDirectDescendants(child.pid, "SIGINT");
+      if (payload.includes("\x03")) {
+        if (!isWin) signalDirectDescendants(child.pid, "SIGINT");
         payload = payload.replaceAll("\x03", "");
       }
       const eofIndex = payload.indexOf("\x04");
@@ -615,7 +518,7 @@ export class HubHostTerminal {
     return { device, policy };
   }
 
-  private toInfo(term: LiveTerminal): TerminalSessionInfo {
+  private toInfo(term: LiveTerminal, includeInterrupt: boolean): TerminalSessionInfo {
     return {
       id: term.id,
       conversationId: term.conversationId,
@@ -623,6 +526,7 @@ export class HubHostTerminal {
       cwd: term.cwd,
       shell: term.shell,
       backend: term.backend,
+      ...(includeInterrupt ? { supportsInterrupt: term.backend !== "pipe" || process.platform !== "win32" } : {}),
       running: term.running,
       exitCode: term.exitCode,
       createdAt: term.createdAt,
@@ -632,7 +536,7 @@ export class HubHostTerminal {
     };
   }
 
-  async status(session: AuthSession): Promise<TerminalStatus> {
+  async status(session: AuthSession, includeInterrupt = false): Promise<TerminalStatus> {
     this.pruneExitedSessions();
     const [{ device, canManage }, policy] = await Promise.all([this.principal(session), this.readPolicy()]);
     const allowed = this.isGranted(policy, device);
@@ -646,7 +550,7 @@ export class HubHostTerminal {
       devices = rows.map((r) => ({ id: r.id, name: r.name, platform: r.platform, publicKey: r.public_key }));
     }
     const visibleSessions = allowed
-      ? [...this.sessions.values()].filter((t) => t.userId === session.userId).map((t) => this.toInfo(t))
+      ? [...this.sessions.values()].filter((t) => t.userId === session.userId).map((t) => this.toInfo(t, includeInterrupt))
       : [];
     return terminalStatusSchema.parse({
       supported: true,
@@ -794,7 +698,7 @@ export class HubHostTerminal {
     throw new HubError("terminal_workspace_unavailable", 409);
   }
 
-  async list(session: AuthSession, conversationId: string): Promise<TerminalSessionInfo[]> {
+  async list(session: AuthSession, conversationId: string, includeInterrupt = false): Promise<TerminalSessionInfo[]> {
     this.pruneExitedSessions();
     await this.requireAuthorized(session);
     const conversations = await this.options.store.conversations(session.userId);
@@ -802,10 +706,10 @@ export class HubHostTerminal {
     return [...this.sessions.values()]
       .filter((t) => t.userId === session.userId && t.conversationId === conversationId)
       .sort((a, b) => a.createdAt - b.createdAt)
-      .map((t) => this.toInfo(t));
+      .map((t) => this.toInfo(t, includeInterrupt));
   }
 
-  async create(session: AuthSession, raw: unknown): Promise<TerminalSessionInfo> {
+  async create(session: AuthSession, raw: unknown, includeInterrupt = false): Promise<TerminalSessionInfo> {
     if (this.disposed) throw new HubError("hub_stopping", 503);
     const input: TerminalCreate = terminalCreateSchema.parse(raw);
     const { device } = await this.requireAuthorized(session);
@@ -830,9 +734,10 @@ export class HubHostTerminal {
       if (this.disposed) throw new HubError("hub_stopping", 503);
       await this.requireAuthorized(session);
 
+      const shell = defaultShell(process.platform);
       const handle = this.options.spawnProcess
         ? await this.options.spawnProcess({ cwd, cols: input.cols, rows: input.rows })
-        : (await trySpawnNodePty(cwd, input.cols, input.rows))
+        : (await spawnNativeTerminal({ ...shell, cwd, cols: input.cols, rows: input.rows }))
           ?? (await trySpawnPtyScript(cwd, input.cols, input.rows))
           ?? (await spawnPipeShell(cwd, input.cols, input.rows));
 
@@ -914,7 +819,7 @@ export class HubHostTerminal {
           shell: handle.shell,
           backend: handle.backend,
         });
-        return this.toInfo(term);
+        return this.toInfo(term, includeInterrupt);
       } catch (error) {
         if (registeredId) {
           const added = this.sessions.get(registeredId);

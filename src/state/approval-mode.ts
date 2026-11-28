@@ -61,3 +61,8 @@ export function renderApprovalModeStatus(
   }
   return hostT(locale, "普通审批");
 }
+
+/** Commands outside the legacy whole-turn approval contract. */
+export function renderAntigravityLegacyCommandUnavailable(locale: Locale, command: "/compact" | "/swarm"): string {
+  return hostT(locale, "Antigravity 旧版普通审批模式不支持 {0}。", command);
+}

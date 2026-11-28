@@ -47,6 +47,7 @@ export const terminalSessionInfoSchema = z.object({
   cwd: z.string().min(1).max(1024),
   shell: z.string().min(1).max(120),
   backend: z.enum(["node-pty", "pty-script", "pipe"]),
+  supportsInterrupt: z.boolean().optional(),
   running: z.boolean(),
   exitCode: z.number().int().nullable(),
   createdAt: z.number().int().nonnegative(),

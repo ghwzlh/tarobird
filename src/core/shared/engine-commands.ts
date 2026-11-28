@@ -1,3 +1,4 @@
+import { renderAntigravityLegacyCommandUnavailable } from "../../state/approval-mode.js";
 import { classifyFailure } from "../../runtime/error-classification.js";
 import { hostT } from "../../locales/index.js";
 import type { EngineContextUsage } from "../../codex/adapter.js";
@@ -101,6 +102,7 @@ export interface EngineCommandConfig {
   engine: InstanceEngine;
   /** Antigravity transport; only "acp" has native /compact and context usage. */
   antigravityRuntime?: "acp";
+  antigravityLegacyNormal?: true;
   role?: "dispatcher";
   disableRuntimeTimeout?: boolean;
   model?: string;
@@ -214,7 +216,21 @@ export async function handleLocalEngineCoreCommand(input: {
     return true;
   }
 
-  if (isCompactCommand(normalized.text)) {
+  const compact = isCompactCommand(normalized.text);
+  const swarm = isSwarmCommand(normalized.text);
+  if (cfg.antigravityLegacyNormal && (compact || swarm)) {
+    const msg = renderAntigravityLegacyCommandUnavailable(locale, compact ? "/compact" : "/swarm");
+    await context.api.sendMessage(normalized.chatId, msg);
+    await appendCommandSuccessAuditEventBestEffort(stateDir, context, normalized, {
+      startedAt,
+      command: compact ? "compact" : "swarm",
+      responseText: msg,
+      metadata: { rejected: "legacy-normal-approval" },
+    });
+    return true;
+  }
+
+  if (compact) {
     // Keep Pi/OMP's native command suffix, extension callbacks and turn scope.
     if (cfg.engine === "pi" || cfg.engine === "omp") return false;
     const agyAcp = cfg.engine === "antigravity" && cfg.antigravityRuntime === "acp";
@@ -385,7 +401,7 @@ export async function handleLocalEngineCoreCommand(input: {
     return true;
   }
 
-  if (isSwarmCommand(normalized.text)) {
+  if (swarm) {
     if (cfg.engine !== "antigravity") return false;
     if (cfg.antigravityRuntime === "acp") return false;
     const msg = locale === "zh"

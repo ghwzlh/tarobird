@@ -410,12 +410,14 @@ export function TerminalPanel({
     await sendRaw(text + "\r");
   };
 
+  const supportsInterrupt = activeTab?.supportsInterrupt !== false;
+
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
       void submitCommand();
-    } else if (event.ctrlKey && event.key.toLowerCase() === "c") {
+    } else if (supportsInterrupt && event.ctrlKey && event.key.toLowerCase() === "c") {
       event.preventDefault();
       void sendRaw("\x03");
     } else if (event.ctrlKey && event.key.toLowerCase() === "d") {
@@ -541,21 +543,23 @@ export function TerminalPanel({
             type="text"
             className="terminal-input"
             aria-label={t("终端命令输入")}
-            placeholder={activeTab.running ? t("输入命令，按回车执行（Ctrl+C 中断）") : t("此终端已退出")}
+            placeholder={activeTab.running ? t(supportsInterrupt ? "输入命令，按回车执行（Ctrl+C 中断）" : "输入命令，按回车执行") : t("此终端已退出")}
             disabled={!activeTab.running || !online}
             value={commandInput}
             onChange={(e) => setCommandInput(e.target.value)}
             onKeyDown={onInputKeyDown}
           />
-          <button
-            type="button"
-            className="terminal-ctrl-btn"
-            disabled={!activeTab.running || !online}
-            title="Ctrl+C"
-            onClick={() => void sendRaw("\x03")}
-          >
-            Ctrl+C
-          </button>
+          {supportsInterrupt && (
+            <button
+              type="button"
+              className="terminal-ctrl-btn"
+              disabled={!activeTab.running || !online}
+              title="Ctrl+C"
+              onClick={() => void sendRaw("\x03")}
+            >
+              Ctrl+C
+            </button>
+          )}
           <button
             type="button"
             className="icon-button"

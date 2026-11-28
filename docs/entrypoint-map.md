@@ -257,6 +257,12 @@ screen allocations, explicit mobile control and native lifecycle retirement.
 `screen-mobile-transport.ts` shares the document lease from `transport.ts`;
 `HubScreenSession` on each mobile platform bounds its own media/control queues.
 Returning foreground requires a new connection and never replays old input.
+Opt-in WebRTC signaling uses `screen-rtc.ts` and the same Hub session authority.
+`screen-rtc-sender.mjs` supplies the isolated renderer's RTP capture proofs;
+`screen-rtc-receiver.ts` paints packets through the existing viewer and control
+flow. The `screen-udp` relay runs on the shared tunnel port and negotiates
+short-lived paired allocations through mTLS v3. See
+[screen UDP and the real media regression](client/screen-udp-transport.md).
 
 `npm --prefix client run test:electron` runs the main/preload contract tests.
 `electron/tests/packaged.smoke.mjs`, `packaged-migration.smoke.mjs` and the real
@@ -2205,7 +2211,10 @@ and the existing network/run/delete suites listed in that audit.
   and desktop notices; the worker rechecks queued choices and desktop resolves
   consent/privacy again immediately before native IPC. System settings are routed
   through `notification-system-settings.ts` and fixed native destinations.
-  Tests: `notification-content`, `hub-notification-options`,
+  On macOS, Settings stays dismissible while awaiting system authorization.
+  Closing Settings abandons that enable attempt. A retry reads the current OS
+  permission before saving the latest device preferences.
+  Tests: `desktop-notification-permission`, `notification-content`, `hub-notification-options`,
   `connection-independent-sync`, browser `notification-design`,
   `notification-readiness`, `settings-notifications`, `desktop-notifications`.
   [Design, compatibility and acceptance](client/notification-design-2026-10-27.md).
@@ -3671,9 +3680,9 @@ retired; see [scope and regression mapping](adapter-retirement-2026-10-21.md).
   and bindings. Browser regression: `mobile-settings`, `mobile-im`,
   `bot-context-menu`, `conversation-rename`, `conversation-settings`.
   See [mobile settings](client/mobile-settings-2026-10-12.md).
-- `src/runtime/effort-settings.ts`, `src/client-protocol/effort.ts`, `client/src/EffortControl.tsx`
-  Chat-header Bot-wide effort picker; engine/model options reuse the shared
-  validator. Owner-only Hub/Gateway calls, config mutex and revision conflicts,
+- `src/runtime/effort-settings.ts`, `src/client-protocol/effort.ts` retain the Bot-wide effort-only API for existing clients.
+  Bot settings opens the same model dialog from either row. The effort row
+  focuses the engine-advertised level and saves a matching model and level. Owner-only Hub/Gateway calls, config mutex and revision conflicts,
   live Bot metadata sync, no chat messages or session resets. Tests:
   `effort-settings`, native adapter config regressions; browser `effort`.
   Scope, defaults and application timing: [Chat effort](client/effort-settings.md).
@@ -3876,13 +3885,20 @@ session, Gateway, Bus and scoped App-tool suites listed in the audit.
   when the Bot restarts). `bot-manager.ts` writes `"acp"` for an ordinary Bot it
   creates when the installed agy is 1.5.10 or newer
   (`antigravity-acp-support.ts`; the creation dialog's permission choices follow
-  the same answer); saved Bots keep what they have, and a dispatcher and its
-  workers stay on the print runtime. A conversation started in one runtime
+  the same answer). On an idle restart the Gateway can migrate a legacy
+  ordinary managed Bot with equivalent Bypass or Full-auto permissions after
+  checking ACP resume capability. Explicit runtime pins, legacy Normal
+  permissions, dispatchers, and both local and remote workers stay on their
+  configured path. See the [Host CLI guide](host-cli.md#antigravity-acp-迁移).
+  A conversation started in one runtime
   continues in the other (checked both ways against agy 1.5.14 on 2026-11-22).
   One process per session; `session/resume`
   (never `session/load`, which replays history); model/effort/mode through session
-  config; Normal approval through `session/request_permission` (allow once / reject
-  once); bypass/full-auto through launch flags. Every path that ends a process sends
+  config; new ACP Bots in Normal request approval per tool. A migrated Normal Bot
+  asks once before each turn, launches with the terminal sandbox after approval,
+  and queues new input for its own approval. Its command routing keeps `/compact`
+  and `/swarm` unavailable. Bypass/full-auto use launch flags.
+  Every path that ends a process sends
   `session/close` first: only that stops the session's background commands.
   Steering sends another `session/prompt` into the running turn; the prompt it
   replaces returns `end_turn` early and does not end the turn. A steer while an

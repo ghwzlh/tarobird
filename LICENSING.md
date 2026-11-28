@@ -24,6 +24,7 @@ plus bundled npm runtime dependencies via `npm run acknowledgements:generate`.
 <!-- acknowledgements:table:start -->
 | Component | Version / commit | License | Location & usage |
 | --- | --- | --- | --- |
+| [Microsoft Windows Console ConPTY](https://github.com/microsoft/terminal/tree/v1.23.12811.0) | `1.23.251008001` | MIT | `node_modules/node-pty/prebuilds/win32-x64/conpty/` — Windows Console binaries distributed with node-pty for the desktop Host |
 | [Infinite Canvas (basketikun)](https://github.com/basketikun/infinite-canvas) | `4c67f1ece4f4edaef81e58e964eb78abb1e9809d` | MIT | `integrations/infinite-canvas/` — Optional Workbench editor built from pinned upstream source |
 | [Dependencies bundled in Infinite Canvas](https://github.com/basketikun/infinite-canvas) | `4c67f1ece4f4edaef81e58e964eb78abb1e9809d` | Various (see complete notices) | `integrations/infinite-canvas/notices/` — Dependency notices generated from the inputs to the optional editor bundle |
 | [quickjs-emscripten-core](https://github.com/justjake/quickjs-emscripten) | `0.32.0` | MIT | `client/package-lock.json` — Host-side adapter for the isolated third-party canvas node interpreter |

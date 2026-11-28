@@ -20,6 +20,11 @@ export class EngineIncompleteResponseError extends Error {
   ) { super(message); this.name = "EngineIncompleteResponseError"; }
 }
 
+/** The Antigravity print stream stopped while a command lacked a terminal frame. */
+export class AntigravityCommandStreamInterruptedError extends EngineIncompleteResponseError {
+  constructor(message: string) { super(message, "interrupted"); this.name = "AntigravityCommandStreamInterruptedError"; }
+}
+
 /** Codex reported an unavailable model in a failed native turn. */
 export class CodexModelUnavailableError extends Error {
   constructor(message: string) { super(message); this.name = "CodexModelUnavailableError"; }
@@ -634,6 +639,8 @@ export interface CodexAdapter {
    * None of them starts a turn, a model call or a replacement session, and the
    * source session's binding and live process are left as they were.
    */
+  /** Only for reads that honor cancellation and wait for native cleanup. */
+  readonly canInterruptHistorySnapshot?: true;
   getHistoryState?(sessionId: string, input?: { workspaceOverride?: string; signal?: AbortSignal }): Promise<NativeHistoryState>;
   /** Without an anchor the whole history is forked. */
   forkHistory?(sessionId: string, input?: {

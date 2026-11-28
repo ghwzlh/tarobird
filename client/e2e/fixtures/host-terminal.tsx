@@ -52,7 +52,7 @@ const fixtureState: FixtureState = {
   },
   lists: {
     conv_a: [
-      { id: "term_a1", conversationId: "conv_a", title: "zsh #1", cwd: "/workspace/a", shell: "zsh", backend: "pty-script", running: true, exitCode: null, createdAt: 1, lastActivityAt: 1, cols: 100, rows: 28 },
+      { id: "term_a1", conversationId: "conv_a", title: "zsh #1", cwd: "/workspace/a", shell: "zsh", backend: "pty-script", ...(new URLSearchParams(location.search).has("no-interrupt") ? { backend: "pipe", supportsInterrupt: false } as const : {}), running: true, exitCode: null, createdAt: 1, lastActivityAt: 1, cols: 100, rows: 28 },
     ],
     conv_b: [
       { id: "term_b1", conversationId: "conv_b", title: "zsh #2", cwd: "/workspace/b", shell: "zsh", backend: "pty-script", running: true, exitCode: null, createdAt: 2, lastActivityAt: 2, cols: 100, rows: 28 },

@@ -13,6 +13,17 @@
   },
   "entries": [
     {
+      "id": "microsoft-conpty",
+      "name": "Microsoft Windows Console ConPTY",
+      "category": "desktop",
+      "repository": "https://github.com/microsoft/terminal/tree/v1.23.12811.0",
+      "version": "1.23.251008001",
+      "license": "MIT",
+      "licenseFile": "third-party/licenses/microsoft-conpty-mit.txt",
+      "location": "node_modules/node-pty/prebuilds/win32-x64/conpty/",
+      "usage": "Windows Console binaries distributed with node-pty for the desktop Host"
+    },
+    {
       "id": "infinite-canvas",
       "name": "Infinite Canvas (basketikun)",
       "category": "vendored",

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   AtSign,
@@ -12,8 +12,8 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  FolderTree,
   GitBranch,
+  GripVertical,
   LoaderCircle,
   Lock,
   RefreshCw,
@@ -33,6 +33,7 @@ import type { Message } from "../../src/client-protocol/index.js";
 import type { HubConnection } from "./connection.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { DiffViewerTrigger } from "./DiffViewerTrigger.js";
+import { SidePanelResize } from "./SidePanelResize.js";
 import { useRunChangeFiles } from "./use-run-change-files.js";
 import { MarkdownText } from "./MarkdownText.js";
 import { CodeBlock } from "./CodeBlock.js";
@@ -198,6 +199,7 @@ export function WorkspaceFilesPanel({
   onClose,
   changesMessage,
   focusChanges,
+  onChangesSeen,
 }: {
   id: string;
   connection: HubConnection;
@@ -213,9 +215,24 @@ export function WorkspaceFilesPanel({
   changesMessage?: Message;
   /** Changes when a reply's 「本轮改动」 opens the panel: the panel shows the tree and scrolls to 「这轮改动」. */
   focusChanges?: number;
+  onChangesSeen?: () => void;
 }) {
   useLocale();
   const panelRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!visible || phone || !panel) return;
+    const header = panel.parentElement?.querySelector<HTMLElement>(":scope > .conversation-main > .conversation-header");
+    if (!header) return;
+    const syncHeight = () => panel.style.setProperty("--files-header-height", `${header.getBoundingClientRect().height}px`);
+    syncHeight();
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(header, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      panel.style.removeProperty("--files-header-height");
+    };
+  }, [visible, phone]);
   const [workspaceName, setWorkspaceName] = useState("workspace");
   const [displayPath, setDisplayPath] = useState<string>();
   const runFiles = useRunChangeFiles(connection, changesMessage, visible);
@@ -774,7 +791,7 @@ export function WorkspaceFilesPanel({
                 title={isDeletedUnavailable ? t("文件已删除，无法预览") : entry.path}
               >
                 <span className={`wf-caret${isDir ? "" : " is-leaf"}${isOpen ? " is-open" : ""}`} aria-hidden="true">
-                  {isLoading ? <LoaderCircle size={12} className="spin"/> : isDir ? <ChevronRight size={13}/> : null}
+                  {isLoading ? <LoaderCircle size={12} className="spin"/> : isDir ? <ChevronRight size={13}/> : !phone ? <GripVertical size={12} className="wf-drag-grip"/> : null}
                 </span>
                 <span className={`wf-icon ${toneClass}`} aria-hidden="true">{icon}</span>
                 <span className="wf-name">{entry.name}</span>
@@ -782,11 +799,20 @@ export function WorkspaceFilesPanel({
                 {entry.changed && <span className={`wf-git-badge is-${entry.changed}`} title={changeBadgeTitle(entry.changed)}>{changeBadgeLabel(entry.changed)}</span>}
                 {!entry.changed && entry.hasChangedChildren && <span className="wf-git-dot" title={t("包含改动文件")} aria-label={t("包含改动文件")}/>}
               </button>
+              {!phone && !isDir && !isDeletedUnavailable && <button
+                type="button"
+                className="wf-preview-btn"
+                aria-label={t("预览文件：{0}", entry.path)}
+                title={t("预览")}
+                onClick={(event) => { event.stopPropagation(); void fetchPreview(entry.path, false); }}
+              >
+                <Eye size={13}/>
+              </button>}
               <button
                 type="button"
                 className="wf-mention-btn"
                 aria-label={t("引用文件：{0}", entry.path)}
-                title={t("引用给 Bot")}
+                title={phone ? t("引用给 Bot") : t("引用给 Bot（也可直接拖到输入框）")}
                 onClick={(event) => { event.stopPropagation(); onMentionFile(entry.path); }}
               >
                 <AtSign size={13}/>
@@ -817,6 +843,32 @@ export function WorkspaceFilesPanel({
   }, [focusChanges, visible, selectedPath, changedOnly, filter]);
 
   const showingPreview = Boolean(selectedPath);
+  const summary = runFiles.summary;
+  const showingChanges = !showingPreview && !changedOnly && !normalizedFilter
+    && changesMessage && summary && summary.files > 0;
+
+  // A visible panel can still show a preview or have the change summary
+  // outside its scroll viewport. Acknowledge only when the summary appears.
+  useEffect(() => {
+    const section = changesSection.current;
+    if (!visible || !showingChanges || !section || !onChangesSeen) return;
+    let active = true, inView = false;
+    const acknowledge = () => {
+      if (active && inView && document.visibilityState === "visible") onChangesSeen();
+    };
+    const observer = new IntersectionObserver(entries => {
+      const entry = entries.at(-1);
+      inView = entry?.isIntersecting === true && entry.intersectionRect.height > 0;
+      acknowledge();
+    }, { threshold: 0.01 });
+    observer.observe(section);
+    document.addEventListener("visibilitychange", acknowledge);
+    return () => {
+      active = false;
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", acknowledge);
+    };
+  }, [visible, showingChanges, onChangesSeen]);
 
   return <aside
     ref={panelRef}
@@ -826,9 +878,10 @@ export function WorkspaceFilesPanel({
     inert={!visible || undefined}
     aria-label={t("工作区文件")}
   >
+    {!phone && <SidePanelResize panel={panelRef} visible={visible} controls={id} label={t("调整文件面板宽度")}/>}
     <header className="wf-header">
       <div className="wf-header-title">
-        <FolderTree size={16} aria-hidden="true"/>
+        <Folder size={16} aria-hidden="true"/>
         <h2>{t("文件")}</h2>
         <span className="wf-readonly-badge">{t("只读")}</span>
       </div>
@@ -898,9 +951,9 @@ export function WorkspaceFilesPanel({
     <div className="wf-body">
       {!showingPreview ? (
         <>
-          {!changedOnly && !normalizedFilter && changesMessage && runFiles.summary && runFiles.summary.files > 0 && <section className="wf-run-changes" ref={changesSection} aria-label={t("这轮改动")}>
+          {showingChanges && <section className="wf-run-changes" ref={changesSection} aria-label={t("这轮改动")}>
             <h3 className="wf-section-title">
-              <span>{t("这轮改动 · {0} 个文件", runFiles.summary.files)}</span>
+              <span>{t("这轮改动 · {0} 个文件", summary.files)}</span>
               <DiffViewerTrigger connection={connection} message={changesMessage}><span className="wf-section-link">{t("看全部变更")}<ChevronRight size={12} aria-hidden="true"/></span></DiffViewerTrigger>
             </h3>
             <div className="wf-run-changes-list">
@@ -916,8 +969,8 @@ export function WorkspaceFilesPanel({
                 : <DiffViewerTrigger connection={connection} message={changesMessage}>
                   <span className="wf-run-change">
                     <File size={13} aria-hidden="true"/>
-                    <span className="wf-run-change-name">{t("改动 {0} 个文件", runFiles.summary.files)}</span>
-                    <DiffCounts additions={runFiles.summary.additions} deletions={runFiles.summary.deletions} className="wf-run-change-counts"/>
+                    <span className="wf-run-change-name">{t("改动 {0} 个文件", summary.files)}</span>
+                    <DiffCounts additions={summary.additions} deletions={summary.deletions} className="wf-run-change-counts"/>
                   </span>
                 </DiffViewerTrigger>}
               {runFiles.files && runFiles.files.length > 8 && <p className="wf-run-change-more">{t("还有 {0} 个文件", runFiles.files.length - 8)}</p>}
@@ -937,13 +990,8 @@ export function WorkspaceFilesPanel({
             <span>{t("正在加载工作区文件…")}</span>
           </div>
         ) : <>
-          {!changedOnly && !normalizedFilter && changesMessage && runFiles.summary && runFiles.summary.files > 0 && <h3 className="wf-section-title"><span>{t("全部文件")}</span></h3>}
+          {showingChanges && <h3 className="wf-section-title"><span>{t("全部文件")}</span></h3>}
           {renderDir("", 0)}
-          <dl className="wf-hint">
-            <dt>{t("单击")}</dt><dd>{t("预览文件")}</dd>
-            {!phone && <><dt>{t("拖到输入框")}</dt><dd>{t("把文件引用给 Bot")}</dd></>}
-            <dt><AtSign size={12} aria-label="@"/></dt><dd>{t("同样引用给 Bot")}</dd>
-          </dl>
         </>}
         </>
       ) : (
