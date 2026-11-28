@@ -60,7 +60,8 @@ for (const width of [390, 1360]) test("Cursor ordinary Bot creation, streamed ta
     await expect(page.locator(".native-run-status").getByText("已停止", { exact: true }).first()).toBeVisible();
     await openBotSettings(page); await page.getByRole("button", { name: "调整 Bot 模型", exact: true }).click();
     await page.getByLabel("选择模型", { exact: true }).selectOption("model-b");
-    await expect(page.getByLabel("模型思考强度", { exact: true }).locator("option")).toHaveCount(1);
+    await expect(page.getByLabel("模型思考强度", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("思考强度：由模型决定", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "保存到此 Bot", exact: true }).click();
     await expect.poll(async () => JSON.parse(await readFile(configPath, "utf8")).model).toBe("model-b");
     await page.getByRole("button", { name: "关闭模型设置", exact: true }).click();
