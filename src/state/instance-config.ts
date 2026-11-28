@@ -1,4 +1,4 @@
-// Copy on read; the next explicit settings update writes only canonical keys.
+    // Copy on read; the next explicit settings update writes only canonical keys.
 function normalizeConfigNames(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const record = { ...value } as Record<string, unknown>;
