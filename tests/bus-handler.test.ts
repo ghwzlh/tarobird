@@ -8,8 +8,30 @@ import { describe, expect, it, vi } from "vitest";
 import { createBusTalkHandler } from "../src/bus/bus-handler.js";
 import { parseAuditEvents } from "../src/state/audit-log.js";
 import { BUS_PROTOCOL_CAPABILITIES, BUS_PROTOCOL_VERSION } from "../src/bus/bus-protocol.js";
+import { resolveAgentBusWorkspace } from "../src/runtime/agent-bus-workspace.js";
 
 describe("createBusTalkHandler", () => {
+  it("uses only the Host-authorized project and fresh sessions for successive projects", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "bus-project-"));
+    const a = path.join(root, "A"), b = path.join(root, "B"); await mkdir(a); await mkdir(b);
+    await writeFile(path.join(root, "config.json"), "{}");
+    const handleAuthorizedMessage = vi.fn(async input => { await writeFile(path.join(input.workspaceOverride, "result.txt"), input.text); return { text: "done" }; });
+    let target = a;
+    const resolveWorkspace = vi.fn(async () => resolveAgentBusWorkspace(target, "fixture-host"));
+    const handler = createBusTalkHandler({ stateDir: root, instanceName: "worker", bridge: { handleAuthorizedMessage }, resolveWorkspace });
+    const request = { fromInstance: "caller", prompt: "project A", depth: 1, agentBusWorkspace: { runId: "run", messageId: "message", coordinatorId: "caller", memberIndex: 0 } };
+    try {
+      expect((await handler(request)).success).toBe(true); target = b;
+      expect((await handler({ ...request, prompt: "project B" })).success).toBe(true);
+      expect(await readFile(path.join(a, "result.txt"), "utf8")).toBe("project A");
+      expect(await readFile(path.join(b, "result.txt"), "utf8")).toBe("project B");
+      expect(handleAuthorizedMessage.mock.calls[0]![0].sessionIdOverride).not.toBe(handleAuthorizedMessage.mock.calls[1]![0].sessionIdOverride);
+      expect((await handler({ ...request, fromInstance: "other" })).success).toBe(false);
+      expect(handleAuthorizedMessage).toHaveBeenCalledTimes(2);
+      const untrusted = createBusTalkHandler({ stateDir: root, instanceName: "worker", bridge: { handleAuthorizedMessage } });
+      expect((await untrusted(request)).success).toBe(false);
+    } finally { await removeTempRoot(root); }
+  });
   it("reloads the target instance timeout policy for each delegated turn", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "bus-timeout-policy-"));
     const handleAuthorizedMessage = vi.fn().mockResolvedValue({ text: "done" });

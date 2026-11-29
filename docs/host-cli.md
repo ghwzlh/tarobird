@@ -287,6 +287,8 @@ Codex 可读图片、文本和二进制文档；Kimi 可读图片和文本，不
 
 ## Agent Bus 协作工作区
 
+同一小组可重复用于多个项目。bus run 的 --workspace DIRECTORY 仅覆盖本次运行；--workspace bot-defaults 使用各 Bot 默认目录，省略则沿用小组配置。路径是执行主机上的绝对目录，配置可选 executionWorkspace 字段，运行记录保留实际目录。详见 [项目工作区](client/agent-bus-project-workspaces.md)。
+
 CLI 与桌面端共用本机 Hub 的 Agent Bus 工作区、权限、版本和运行记录。以下命令只连接已运行的本机主机，输出 JSON；命令自身不启动第二个 Hub 或常驻进程。协作由现有主机排队执行，并使用独立会话，不读取成员所选记录对话的历史。先用 `bots list` 取得明确的 Bot ID，同一个 Bot 可担任多个角色，但各步骤须绑定不同的对话。工作区与运行也必须使用返回的 ID，不按名称猜测目标。
 
 ```sh
@@ -295,6 +297,7 @@ tarobot bus show WORKSPACE_ID
 tarobot bus create --from bus.json --request-id CREATE_REQUEST_ID
 tarobot bus update WORKSPACE_ID --from bus.json --revision REV
 tarobot bus run WORKSPACE_ID --text-file task.txt --revision REV --request-id RUN_REQUEST_ID
+tarobird bus run WORKSPACE_ID --text-file task.txt --revision REV --request-id PROJECT_RUN_ID --workspace "/absolute/project/path"
 tarobot bus stop WORKSPACE_ID --run RUN_ID --request-id STOP_REQUEST_ID
 tarobot bus delete WORKSPACE_ID --revision REV --yes
 tarobot bus permissions BOT_ID

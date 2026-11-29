@@ -5,6 +5,7 @@ import path from "node:path";
 import { runAgentBusCommand, type AgentBusCommandOptions } from "../src/host-cli/agent-bus.js";
 import { HOST_CLI_HELP, runHostCli } from "../src/host-cli/cli.js";
 import { LocalHostClient } from "../src/host-cli/client.js";
+import * as admission from "../src/host-cli/windows-state-admission.js";
 import { initializeHost } from "../src/host-cli/setup.js";
 import type { AgentBusConfig, AgentBusRun, AgentBusWorkspace } from "../src/client-protocol/agent-bus.js";
 import type { CollaborationSnapshot } from "../src/client-protocol/collaboration.js";
@@ -27,6 +28,14 @@ const run: AgentBusRun = {
 const detail = { workspace, runs: [run] };
 let root: string, configFile: string, textFile: string;
 beforeEach(async () => {
+  // Source fixtures lack the packaged native directory probe. Integrity and leases remain real.
+  if (process.platform === "win32") {
+    vi.spyOn(admission, "guardHostDirectory").mockResolvedValue(undefined);
+    vi.spyOn(admission, "admitWindowsDirectory").mockImplementation(async directory => {
+      if (!directory) throw new Error("fixture_directory_required");
+      return path.resolve(directory);
+    });
+  }
   root = await mkdtemp(path.join(os.tmpdir(), "agent-bus-cli-"));
   configFile = path.join(root, "config.json"); textFile = path.join(root, "task.txt");
   await writeFile(configFile, JSON.stringify(config)); await writeFile(textFile, run.text);
@@ -34,6 +43,16 @@ beforeEach(async () => {
 afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }); });
 
 describe("Agent Bus CLI requests", () => {
+  it.each(["bot-defaults", path.resolve("项目 A")])("sends the explicit workspace %s and preserves frozen paths in show", async selected => {
+    const execution = { hostId: "fixture-host", coordinator: { path: root, projectId: "a".repeat(64) }, members: [{ path: root, projectId: "a".repeat(64) }] };
+    const result = { ...run, snapshot: { ...run.snapshot, execution }, stages: run.stages.map(stage => ({ ...stage, executionWorkspace: execution.coordinator })) };
+    const request = vi.fn().mockResolvedValue(result);
+    expect(await runAgentBusCommand({ request }, "run", workspace.id, { "text-file": textFile, revision: workspace.revision, "request-id": "project-cli", workspace: selected })).toEqual(result);
+    expect(request).toHaveBeenCalledExactlyOnceWith("/api/agent-buses/bus-one/runs", "POST", {
+      requestId: "project-cli", revision: workspace.revision, text: run.text,
+      executionWorkspace: selected === "bot-defaults" ? { mode: "bot-defaults" } : { mode: "project", path: selected },
+    });
+  });
   it("routes all seven commands through the same management API and validates their payloads", async () => {
     const request = vi.fn().mockResolvedValueOnce({ items: [workspace] }).mockResolvedValueOnce(detail)
       .mockResolvedValueOnce(workspace).mockResolvedValueOnce(workspace).mockResolvedValueOnce(run).mockResolvedValueOnce(run).mockResolvedValueOnce({ ok: true });
@@ -152,7 +171,7 @@ describe("Agent Bus CLI requests", () => {
 
   it("rejects symlinks, directories, oversized, invalid UTF-8 and empty input without sending", async () => {
     const request = vi.fn(), link = path.join(root, "link.txt"), directory = path.join(root, "directory");
-    await symlink(textFile, link); await mkdir(directory);
+    await mkdir(directory); await symlink(process.platform === "win32" ? directory : textFile, link, process.platform === "win32" ? "junction" : "file");
     for (const file of [link, directory, path.join(root, "missing"), "\0invalid", " "]) {
       await expect(runAgentBusCommand({ request }, "run", workspace.id, { "text-file": file, revision: workspace.revision })).rejects.toThrow();
     }

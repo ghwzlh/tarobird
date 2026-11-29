@@ -8,6 +8,7 @@ import {
 } from "./bus-protocol.js";
 import { MAX_BODY_BYTES, type BusTalkResponse } from "./bus-server.js";
 import { postBusTurn } from "./bus-http.js";
+import type { AgentBusWorkspaceRequest } from "../client-protocol/agent-bus.js";
 
 export interface BusDelegateInput {
   fromInstance: string;
@@ -19,6 +20,7 @@ export interface BusDelegateInput {
   abortSignal?: AbortSignal;
   /** Internal Hub workflow slot; never sent to the peer or accepted from prompts. */
   agentBusMemberIndex?: number;
+  agentBusWorkspace?: AgentBusWorkspaceRequest;
 }
 
 // A delegated turn runs a full engine turn on the remote instance, which routinely
@@ -74,6 +76,7 @@ export async function delegateToInstance(input: BusDelegateInput): Promise<BusTa
     fromInstance: input.fromInstance,
     prompt: input.prompt,
     depth: input.depth + 1,
+    ...(input.agentBusWorkspace ? { agentBusWorkspace: input.agentBusWorkspace } : {}),
   }));
 
   // Reject oversized payloads locally (before the network round trip) so we don't

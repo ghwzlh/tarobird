@@ -8,6 +8,7 @@ import { AGENT_BUS_RECORD_PROMPT_CHARS, AGENT_BUS_RECORD_TEXT_BYTES, type AgentB
 import type { CoreServiceRuntime } from "../core/runtime.js";
 import type { CoreBridgeLike } from "../core/types.js";
 import type { GatewayTransport } from "./transport.js";
+import { requireAgentBusWorkspace } from "../runtime/agent-bus-workspace.js";
 
 const EARLY_STOP_LIMIT = 256;
 type Report = AgentBusEvent extends infer E ? E extends AgentBusEvent ? Omit<E, "runId" | "messageId"> : never : never;
@@ -96,6 +97,7 @@ export function observeAgentBusRun(input: {
     // The immutable dispatch slot owns its task, including duplicate Bots.
     // Compose after authorization and before both observation and execution.
     args = { ...args, prompt: withBusStageInstruction(args.prompt, index === undefined ? undefined : dispatch.instructions?.[index]) };
+    if (dispatch.execution) args = { ...args, agentBusWorkspace: { runId: dispatch.runId, messageId, coordinatorId: input.botId, memberIndex: index! } };
     const signal = args.abortSignal ? AbortSignal.any([args.abortSignal, controller.signal]) : controller.signal;
     // A fan may contain eleven slots on one Bot; its existing Bus server
     // admits eight requests. Leave room for other work. Waiting slots have
@@ -116,13 +118,16 @@ export function observeAgentBusRun(input: {
         handler = createBusTalkHandler({ bridge: { handleAuthorizedMessage: turn => input.bridge.handleAuthorizedMessage({
           ...turn, conversationKey: `agent-bus-local:${dispatch.runId}:${turn.sessionIdOverride}`,
           replyContext: turn.replyContext ? { ...turn.replyContext, messageId: String(turn.replyContext.messageId) } : undefined,
-        }) }, stateDir: args.stateDir, instanceName: input.botId });
+        }) }, stateDir: args.stateDir, instanceName: input.botId, resolveWorkspace: async request => {
+          if (request.runId !== dispatch.runId || request.messageId !== messageId || dispatch.members[request.memberIndex] !== input.botId || !dispatch.execution) throw new Error("agent_bus_workspace_forbidden");
+          return dispatch.execution.members[request.memberIndex]!;
+        } });
         // Handler-local synthetic chat IDs may coincide with another run or
         // the network listener. Temporary roles also need a unique lock scope.
         localHandlers.set(args.stateDir, handler);
       }
       const timed = AbortSignal.any([signal, AbortSignal.timeout(args.timeoutMs ?? resolveDefaultDelegationTimeoutMs())]);
-      const result = await handler({ fromInstance: input.botId, prompt: args.prompt, depth: 1 }, { abortSignal: timed });
+      const result = await handler({ fromInstance: input.botId, prompt: args.prompt, depth: 1, ...(args.agentBusWorkspace ? { agentBusWorkspace: args.agentBusWorkspace } : {}) }, { abortSignal: timed });
       if (timed.aborted && !signal.aborted) throw new BusProtocolError({ message: "agent_bus_local_stage_timeout", code: "timeout", retryable: false });
       if (!result.success) throw new BusProtocolError({ message: result.error ?? "agent_bus_failed", code: result.errorCode ?? "unknown", retryable: false });
       return result;
@@ -132,6 +137,7 @@ export function observeAgentBusRun(input: {
   };
   const runtime = Object.assign(Object.create(input.runtime) as CoreServiceRuntime, {
     busRuntime: { ...input.runtime.busRuntime, delegateToInstance, agentBusRun: {
+      workspaceOverride: dispatch.execution?.coordinator.path,
       signal: controller.signal,
       started: () => report({ type: "run.started" }),
       outcome: (result: string, detail?: string) => { outcome = { result, ...(detail ? { detail } : {}) }; },
@@ -142,7 +148,8 @@ export function observeAgentBusRun(input: {
       const signal = turn.abortSignal ? AbortSignal.any([turn.abortSignal, controller.signal]) : controller.signal;
       // Coordinator work is recorded only as status; its output reaches its own chat.
       const text = withBusStageInstruction(turn.text, dispatch.coordinatorInstruction);
-      return stage(input.botId, dispatch.coordinatorInstruction ? text : "", turn.abortSignal, () => target.handleAuthorizedMessage({ ...turn, text, abortSignal: signal }), result => result.text, dispatch.coordinatorConversationId);
+      const workspaceOverride = dispatch.execution ? await requireAgentBusWorkspace(dispatch.execution.coordinator) : turn.workspaceOverride;
+      return stage(input.botId, dispatch.coordinatorInstruction ? text : "", turn.abortSignal, () => target.handleAuthorizedMessage({ ...turn, text, workspaceOverride, abortSignal: signal }), result => result.text, dispatch.coordinatorConversationId);
     };
     const value: unknown = Reflect.get(target, key, receiver);
     return typeof value === "function" ? value.bind(target) : value;

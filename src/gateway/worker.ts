@@ -1,4 +1,5 @@
 import path from "node:path";
+import { agentBusResolvedWorkspaceSchema } from "../client-protocol/agent-bus.js";
 import { parseArgs } from "node:util";
 import { buildEngineEnvironment, createBridgeDependencies } from "../core/engine-factory.js";
 import { recoverInterruptedCoreTurns } from "../core/recovery.js";
@@ -125,7 +126,7 @@ export async function runGatewayWorker(argv: string[]): Promise<void> {
         if (draining) scheduler.pauseAdmission();
         await scheduler.start(); runtime.cronRuntime = { store, scheduler };
         if (stopRequested) break startup;
-        bus = await startGatewayBus(stateDir, botId, bridge);
+        bus = await startGatewayBus(stateDir, botId, bridge, async request => agentBusResolvedWorkspaceSchema.parse(await channel!.transport.request("agentBus.workspace", request)));
         if (stopRequested) break startup;
         startupComplete = true;
         drainBlockers = () => {

@@ -48,6 +48,9 @@ function install(report) {
       && args[0] === '-NoProfile' && args[1] === '-NonInteractive' && args[2] === '-EncodedCommand') {
       const script = `$ErrorActionPreference='Stop';[Console]::Write([System.Diagnostics.Process]::GetProcessById(${process.pid}).StartTime.ToFileTimeUtc().ToString([System.Globalization.CultureInfo]::InvariantCulture))`;
       if (args[3] === Buffer.from(script, 'utf16le').toString('base64')) return true;
+      // Exact read-only machine identity used by Windows lock ownership.
+      const machineScript = "$ErrorActionPreference='Stop';$base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64);try{$key=$base.OpenSubKey('SOFTWARE\\Microsoft\\Cryptography');try{[Console]::Write($key.GetValue('MachineGuid'))}finally{if($key){$key.Dispose()}}}finally{$base.Dispose()}";
+      if (args[3] === Buffer.from(machineScript, 'utf16le').toString('base64')) return true;
     }
     // tsx needs only the exact installed esbuild compiler service. No arbitrary
     // compiler arguments, shell commands or model/Feishu executables are admitted.

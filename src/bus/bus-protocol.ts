@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { agentBusWorkspaceRequestSchema } from "../client-protocol/agent-bus.js";
 
 import type { BusTalkRequest, BusTalkResponse } from "./bus-server.js";
 
@@ -36,6 +37,7 @@ const BusTalkRequestSchema = z.object({
   protocolVersion: z.literal(BUS_PROTOCOL_VERSION).optional().default(BUS_PROTOCOL_VERSION),
   capabilities: BusCapabilitiesSchema,
   ext: z.record(z.string(), z.unknown()).optional(),
+  agentBusWorkspace: agentBusWorkspaceRequestSchema.optional(),
 }).strict();
 
 const BusTalkResponseSchema = z.object({

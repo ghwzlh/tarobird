@@ -253,7 +253,7 @@ export const HOST_CLI_HELP = `TaroBird — 同一台主机，桌面与命令行�
   bus list | show ID
   bus create --from FILE [--request-id ID]
   bus update ID --from FILE --revision REV
-  bus run ID --text-file FILE --revision REV [--request-id ID]
+  bus run ID --text-file FILE --revision REV [--request-id ID] [--workspace DIRECTORY|bot-defaults]
     配置的 members[].instruction 为各步骤分工；text-file 为本次共同目标。
   bus stop ID --run RUN_ID [--request-id ID] [--abandon]
     --abandon 仅结束离线运行的等待；先请求停止，原执行可能仍在进行。
@@ -391,7 +391,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     steer: ["bot", "target", "text", "request-id", "mode", "message"],
     side: ["bot", "text", "text-file", "file", "timeout", "request-id"],
     changes: ["bot", "path", "preview", "message", "operation"],
-    bus: ["from", "revision", "text-file", "request-id", "run", "yes", "coordinator", "members", "abandon"],
+    bus: ["from", "revision", "text-file", "request-id", "run", "yes", "coordinator", "members", "abandon", "workspace"],
     groups: ["from", "revision", "text-file", "file", "run", "request-id", "reply-to", "participants", "supersedes", "then", "if-running", "host", "bot", "session", "member", "history", "new-session", "title"],
   };
   for (const key of Object.keys(v)) if (!["state-dir", "json", "help", ...(allowed[command] ?? [])].includes(key)) throw new Error(`此命令不支持 --${key}。请执行 tarobot --help。`);
@@ -889,7 +889,7 @@ export async function runHostCli(argv: string[]): Promise<void> {
     if (command === "bus") {
       await output(await runAgentBusCommand(management.client, sub, argument, {
         from: v.from, revision: v.revision, "text-file": v["text-file"], "request-id": v["request-id"], run: v.run, yes: v.yes, abandon: v.abandon,
-        coordinator: v.coordinator, members: v.members,
+        coordinator: v.coordinator, members: v.members, workspace: v.workspace,
       }, id => console.error(`Agent Bus 请求编号：${id}。断线或超时不会自动重发；请保留此编号和原参数核对结果。`)));
       return;
     }

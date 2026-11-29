@@ -34,3 +34,20 @@ test('version and platform build values cannot be malformed or overflow stores',
   const value = JSON.parse(readFileSync(join(source, 'release-version.json')));
   for (const change of [{ version: '1.01.0' }, { version: '1.1.0-rc.1' }, { iosBuild: 0 }, { iosBuild: 10000 }, { androidVersionCode: 2100000001 }, { status: 'published-maybe' }]) assert.throws(() => validateVersion({ ...value, ...change }));
 });
+test('Windows CRLF checkouts pass the same version checks without rewriting files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'version-windows-'));
+  try {
+    const value = JSON.parse(readFileSync(join(source, 'release-version.json')));
+    const files = ['release-version.json', ...versionFiles(source, value).keys()];
+    for (const file of files) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), readFileSync(join(source, file), 'utf8').replace(/\r?\n/g, '\r\n'));
+    }
+    const before = new Map(files.map(file => [file, readFileSync(join(dir, file), 'utf8')]));
+    assert.equal(syncVersions(dir).version, value.version);
+    for (const file of files) assert.equal(readFileSync(join(dir, file), 'utf8'), before.get(file));
+    const cargo = join(dir, 'client/src-tauri/Cargo.lock');
+    writeFileSync(cargo, readFileSync(cargo, 'utf8').replace(/(name = "tarocub-client"\r\nversion = ")[^"]+/, (_, prefix) => prefix + '0.0.0'));
+    assert.throws(() => syncVersions(dir), /Version drift/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

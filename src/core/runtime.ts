@@ -72,6 +72,8 @@ export interface CoreBusRuntime {
 }
 
 export interface CoreAgentBusRun {
+  /** Frozen coordinator directory, also used for streamed/final file delivery. */
+  workspaceOverride?: string;
   /** Stops exactly this run, independent of other work in the conversation. */
   signal: AbortSignal;
   started(): void;

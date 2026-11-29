@@ -31,6 +31,9 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   const recommend = localHost && firstBot && !!setup;
   const cliHelp = useId();
   const [catalog, setCatalog] = useState<BotCatalog>(), [catalogLoading, setCatalogLoading] = useState(true); const [name, setName] = useState("");
+  const [modelError, setModelError] = useState<string>();
+  const modelDefaults = useRef(false);
+  const selectionRevision = useRef(0);
   const [engine, setEngine] = useState<CreateBotInput["engine"]>("codex"), [model, setModel] = useState(""), [effort, setEffort] = useState<CreateBotInput["effort"]>(""); const [workspace, setWorkspace] = useState("");
   const [permission, setPermission] = useState<PermissionChoice>("bypass");
   const [slowStart, setSlowStart] = useState(false);
@@ -58,7 +61,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   // Following a DSH default that does not exist is known to be refused; keep the choice, ask for a model.
   const defaultUnavailable = deepSeekDefaultUnavailable(engine, options?.catalogStatus, options?.models), followsUnavailableDefault = defaultUnavailable && selectedModel?.id === "";
   const validSelection = !!selectedModel && levels.includes(displayedEffort) && !followsUnavailableDefault;
-  const changeEngine = (id: CreateBotInput["engine"], source = catalog) => { const next = source?.engines.find((e) => e.id === id); setEngine(id); if (id === "pi" || id === "omp" || id === "cursor") setDispatcher(false); setModel(next?.defaultModel ?? ""); setEffort(effortValueSchema.safeParse(next?.defaultEffort ?? "").data ?? ""); setEffortAdjusted(false); setPermission(next?.permissions?.defaultChoice ?? "bypass"); };
+  const changeEngine = (id: CreateBotInput["engine"], source = catalog) => { const next = source?.engines.find((e) => e.id === id); selectionRevision.current++; modelDefaults.current = !!next?.modelsPending; setModelError(undefined); setEngine(id); if (id === "pi" || id === "omp" || id === "cursor") setDispatcher(false); setModel(next?.defaultModel ?? ""); setEffort(effortValueSchema.safeParse(next?.defaultEffort ?? "").data ?? ""); setEffortAdjusted(false); setPermission(next?.permissions?.defaultChoice ?? "bypass"); };
   // A failed catalog read says why: only a missing endpoint means "update the
   // Hub". A dropped connection retries by itself once online; other failures
   // offer an explicit retry instead of requiring the dialog to be reopened.
@@ -66,28 +69,65 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
   const [catalogAttempt, setCatalogAttempt] = useState(0), [pathsOpen, setPathsOpen] = useState(false), [pathsBusy, setPathsBusy] = useState(false), [pathsDirty, setPathsDirty] = useState(false), online = state.status === "online";
   const savedWorkspaces = useSavedWorkspaces(connection, online && !!state.savedWorkspacesAvailable && state.user?.role === "owner");
   useEffect(() => {
-    if (catalog && loadedCatalog.current?.connection === connection && loadedCatalog.current.attempt === catalogAttempt) return;
+    if (catalog && !catalog.discoveryPending && loadedCatalog.current?.connection === connection && loadedCatalog.current.attempt === catalogAttempt) return;
     let alive = true; setCatalogError(undefined); setCatalogLoading(true);
-    const refresh = refreshEngine.current; refreshEngine.current = undefined;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Older Hosts ignore availabilityOnly/engine and still need the original
+    // workspace and refresh parameters to return the complete model catalog.
+    const refresh = refreshEngine.current;
     const redetect = redetectEngines.current; redetectEngines.current = false;
-    void connection.http<BotCatalog>(`/api/bots/catalog?includePi=1&includeOmp=1&includeCursor=1${workspace.trim() ? `&workspace=${encodeURIComponent(workspace.trim())}` : ""}${refresh ? `&refresh=${refresh}` : ""}${redetect ? "&redetect=1" : ""}`).then((value) => { if (alive) {
-      setCatalog(value);
-      const keep = selectionOnRefresh.current ?? (catalog && loadedCatalog.current?.connection === connection ? { connection, engine } : undefined);
-      loadedCatalog.current = { connection, attempt: catalogAttempt };
-      if (keep?.connection !== connection || !value.engines.some(e => e.id === keep.engine && e.available)) changeEngine(value.engines.find((e) => e.available)?.id ?? "codex", value);
-      selectionOnRefresh.current = undefined;
-    } }).catch((e: unknown) => {
-      if (!alive) return;
+    const failed = (e: unknown) => {
+      if (!alive || pending.current) return;
       const offline = e instanceof HubHttpError ? e.status === 0 : e instanceof TypeError;
       // A Hub that never had Bot creation (404) or runs without a Bot manager
       // will not recover by retrying; other failures are transient.
       const unsupported = e instanceof HubHttpError && (e.status === 404 || e.code === "bot_creation_unavailable");
       setCatalogError(e instanceof HubHttpError && e.code === "engine_settings_unavailable" ? "settingsUnavailable" : e instanceof HubHttpError && e.status === 403 ? "forbidden" : unsupported ? "unsupported" : offline ? "offline" : "failed");
-    }).finally(() => { if (alive) setCatalogLoading(false); });
-    return () => { alive = false; };
+      setCatalogLoading(false);
+    };
+    const read = async (first: boolean) => {
+      if (!alive || pending.current) return;
+      const value = await connection.http<BotCatalog>(`/api/bots/catalog?includePi=1&includeOmp=1&includeCursor=1&availabilityOnly=1${workspace.trim() ? `&workspace=${encodeURIComponent(workspace.trim())}` : ""}${refresh && first ? `&refresh=${refresh}` : ""}${redetect && first ? "&redetect=1" : ""}`, { signal: controller.signal });
+      if (!alive || pending.current) return;
+      // Later availability reads preserve models already loaded for this form.
+      setCatalog(previous => first ? value : { ...value, engines: value.engines.map(item => {
+        const known = previous?.engines.find(engine => engine.id === item.id);
+        return item.available && known?.available ? known : item;
+      }) });
+      const current = shown.current;
+      const keep = first ? selectionOnRefresh.current ?? (catalog && loadedCatalog.current?.connection === connection ? { connection, engine: current.engine } : undefined) : { connection, engine: current.engine };
+      loadedCatalog.current = { connection, attempt: catalogAttempt };
+      if (keep?.connection !== connection || !value.engines.some(e => e.id === keep.engine && e.available)) changeEngine(value.engines.find((e) => e.available)?.id ?? "codex", value);
+      selectionOnRefresh.current = undefined;
+      if (value.engines.every(item => !item.modelsPending)) refreshEngine.current = undefined;
+      setCatalogLoading(false);
+      if (value.discoveryPending) timer = setTimeout(() => { void read(false).catch(failed); }, 500);
+    };
+    void read(true).catch(failed).finally(() => { if (alive) setCatalogLoading(false); });
+    return () => { alive = false; controller.abort(); clearTimeout(timer); };
   }, [connection, catalogAttempt, online]);
+  useEffect(() => {
+    if (!online || !options?.available || !options.modelsPending || pending.current || loadedCatalog.current?.connection !== connection) return;
+    const controller = new AbortController(), revision = selectionRevision.current;
+    let alive = true;
+    setModelError(undefined);
+    const refresh = refreshEngine.current === engine; refreshEngine.current = undefined;
+    void connection.http<BotCatalog>(`/api/bots/catalog?includePi=1&includeOmp=1&includeCursor=1&engine=${engine}${workspace.trim() ? `&workspace=${encodeURIComponent(workspace.trim())}` : ""}${refresh ? `&refresh=${engine}` : ""}`, { signal: controller.signal }).then(value => {
+      if (!alive || pending.current || revision !== selectionRevision.current) return;
+      const next = value.engines.find(item => item.id === engine);
+      if (!next || next.modelsPending) throw new Error("model_catalog_missing");
+      setCatalog(previous => previous && { ...previous, engines: previous.engines.map(item => item.id === engine ? next : item) });
+      if (modelDefaults.current) {
+        setModel(next.defaultModel); setEffort(effortValueSchema.safeParse(next.defaultEffort).data ?? "");
+        setPermission(next.permissions?.defaultChoice ?? "bypass"); modelDefaults.current = false;
+      }
+    }).catch(() => { if (alive) setModelError(t("暂时无法读取模型，请重试。")); });
+    return () => { alive = false; controller.abort(); };
+  }, [connection, engine, online, options]);
   const catalogMessage = catalogError === "settingsUnavailable" ? t(ENGINE_SETTINGS_REPAIR_HINT) : catalogError === "forbidden" ? t("只有管理员可以创建 Bot。") : catalogError === "unsupported" ? t("此 Hub 暂未启用 Bot 创建，请更新 Hub 后重试。") : catalogError === "offline" ? t("连接中断，恢复后会自动重新读取可用引擎。") : catalogError === "failed" ? t("暂时无法读取可用引擎，请重试。") : "";
-  const creationBlocked = busy || pathsBusy || pathsDirty || catalogLoading || !!catalogError || deepSeekCatalogBlocked(engine, options?.catalogStatus) || !name.trim() || !options?.available || !validSelection || !online;
+  const modelsPending = !!options?.modelsPending;
+  const creationBlocked = busy || pathsBusy || pathsDirty || catalogLoading || modelsPending || !!catalogError || deepSeekCatalogBlocked(engine, options?.catalogStatus) || !name.trim() || !options?.available || !validSelection || !online;
   // Path reads finish asynchronously; decide from the catalog and choice shown now.
   const shown = useRef({ catalog, catalogError, engine }); shown.current = { catalog, catalogError, engine };
   const reloadCatalog = () => {
@@ -123,7 +163,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
     <p className="new-bot-lead">{t("设置一次，开对话、开群和开话题都能直接选用。")}</p>
     {/* Engine catalog problems lead the form, outside the disabled fieldset, so their cause and retry are seen first. */}
     {catalogError && <div role="alert" className="error-text new-bot-alert new-bot-catalog"><p>{catalogMessage}</p>{catalogError !== "forbidden" && catalogError !== "unsupported" && <button type="button" disabled={!online} onClick={() => setCatalogAttempt(value => value + 1)}>{t("重新读取")}</button>}</div>}
-    {availability.allUnavailable && <div role="alert" className="new-bot-alert new-bot-catalog is-warning"><p>{t(state.engineSettingsAvailable ? "此主机尚未检测到支持的 AI CLI。若已安装，请在下方检查 CLI 路径；否则请先在主机上安装，再重新检测。" : "此主机尚未检测到支持的 AI CLI。请先在主机上安装至少一种引擎，再重新打开此页面。")}</p><button type="button" disabled={busy || catalogLoading || !online || !!pending.current} onClick={redetectCatalog}>{t("重新检测引擎")}</button></div>}
+    {availability.allUnavailable && !catalog?.discoveryPending && <div role="alert" className="new-bot-alert new-bot-catalog is-warning"><p>{t(state.engineSettingsAvailable ? "此主机尚未检测到支持的 AI CLI。若已安装，请在下方检查 CLI 路径；否则请先在主机上安装，再重新检测。" : "此主机尚未检测到支持的 AI CLI。请先在主机上安装至少一种引擎，再重新打开此页面。")}</p><button type="button" disabled={busy || catalogLoading || !online || !!pending.current} onClick={redetectCatalog}>{t("重新检测引擎")}</button></div>}
     {state.engineSettingsAvailable && <fieldset className="engine-path-gate" disabled={busy || !!pending.current}><details className="new-bot-engine-settings" onToggle={event => setPathsOpen(event.currentTarget.open)}><summary>{t("找不到引擎？检查 CLI 路径")}</summary><EngineSettings key={connection.identity.hubPublicKey} connection={connection} active={pathsOpen} onBusy={setPathsBusy} onDirty={setPathsDirty} onSaved={reloadCatalog} onDetected={pathsDetected}/></details></fieldset>}
     <fieldset disabled={busy || pathsBusy || !!pending.current} className="bot-fields">
     <div className="new-bot-block">
@@ -132,16 +172,18 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
     </div>
     <div className="new-bot-block" role="group" aria-labelledby={`${cliHelp}-model`}>
       <h3 id={`${cliHelp}-model`} className="new-bot-heading">{t("模型配置")}</h3>
-      <label>{t("引擎")}<select aria-label={t("引擎")} aria-describedby={cliHelp} value={engine} disabled={catalogLoading} onChange={(e) => changeEngine(e.target.value as CreateBotInput["engine"])}>{catalog?.engines.map((e) => <option key={e.id} value={e.id} disabled={!e.available}>{e.id}{!e.available ? t("（未检测到 CLI）") : ""}</option>)}</select></label>
+      <label>{t("引擎")}<select aria-label={t("引擎")} aria-describedby={cliHelp} value={options?.available ? engine : ""} disabled={!catalog?.engines.some(item => item.available)} onChange={(e) => { if (e.target.value !== engine) changeEngine(e.target.value as CreateBotInput["engine"]); }}>{!catalog?.engines.some(item => item.available) && <option value="">{t(catalogLoading || catalog?.discoveryPending ? "正在读取可用引擎…" : "未检测到 CLI")}</option>}{catalog?.engines.filter(e => e.available).map((e) => <option key={e.id} value={e.id}>{e.id}</option>)}</select></label>
+      {modelsPending && !modelError && <p role="status" className="new-bot-hint">{t("正在读取模型…")}</p>}
+      {modelError && <div role="alert" className="new-bot-alert"><p>{modelError}</p><button type="button" disabled={!online} onClick={reloadCatalog}>{t("重新读取")}</button></div>}
       {/* Detection only proves the executable exists; sign-in is still the owner's step. */}
       <p id={cliHelp} className="new-bot-hint new-bot-cli"><SquareTerminal size={14} aria-hidden="true"/><span>{hostName ? t("需先在「{0}」安装此引擎的 CLI，并完成登录或 API 密钥配置。", hostName) : t("需先在运行主机上安装此引擎的 CLI，并完成登录或 API 密钥配置。")}</span></p>
       {availability.partialUnavailable && <div className="new-bot-unavailable"><p className="new-bot-hint">{t(state.engineSettingsAvailable ? "未检测到 {0}。若刚安装 CLI，可点击重新检测或在「找不到引擎？检查 CLI 路径」中指定路径；如仍找不到，请重启主机。" : "未检测到 {0}。若刚安装 CLI，可点击重新检测或在「设置 → 引擎程序路径」中配置；如仍找不到，请重启主机。", formatUnavailableEngineList(availability.unavailableLabels, t("、")))}</p><button type="button" className="secondary new-bot-redetect" disabled={busy || catalogLoading || !online || !!pending.current} onClick={redetectCatalog}>{t("重新检测引擎")}</button></div>}
       <div className="new-bot-pair">
-        {engine === "pi" || engine === "omp" ? <PiModelSelect engine={engine} models={models} value={model} disabled={busy || catalogLoading} change={value => { const next = selectModel(models, value, { model, effort }); setModel(next.model); setEffort(next.effort); setEffortAdjusted(!!displayedEffort && next.effort !== displayedEffort); }}/> : <label>{t("模型")}<select aria-label={t("模型")} disabled={catalogLoading} value={selectedModel?.id ?? model} onChange={(e) => { const next = selectModel(models, e.target.value, { model, effort }); setModel(next.model); setEffort(next.effort); setEffortAdjusted(!!displayedEffort && next.effort !== displayedEffort); }}>{options?.available && !selectedModel && <option value={model} disabled>{model || t("引擎默认")}</option>}{models.map((m) => <option key={m.id} value={m.id} disabled={defaultUnavailable && !m.id}>{defaultUnavailable && !m.id ? t("跟随引擎默认模型（未设置）") : modelOptionLabel(m, t("跟随引擎默认模型"))}</option>)}</select></label>}
-        <label>{t("推理强度（effort）")}<select aria-label={t("推理强度（effort）")} disabled={catalogLoading} value={displayedEffort} onChange={(e) => { const next = selectModelEffort(selectedModel, model, e.target.value as CreateBotInput["effort"]); if (next) { setModel(next.model); setEffort(next.effort); setEffortAdjusted(false); } }}>{!levels.includes(displayedEffort) && <option value={displayedEffort} disabled>{displayedEffort} · {t("当前模型不支持")}</option>}{levels.map((value) => <option key={value} value={value}>{engine === "deepseek" && value === "off" ? t("关闭推理（off）") : value || t("跟随引擎默认强度")}</option>)}</select></label>
+        {engine === "pi" || engine === "omp" ? <PiModelSelect engine={engine} models={models} value={model} disabled={busy || catalogLoading || modelsPending} change={value => { const next = selectModel(models, value, { model, effort }); setModel(next.model); setEffort(next.effort); setEffortAdjusted(!!displayedEffort && next.effort !== displayedEffort); }}/> : <label>{t("模型")}<select aria-label={t("模型")} disabled={catalogLoading || modelsPending} value={selectedModel?.id ?? model} onChange={(e) => { const next = selectModel(models, e.target.value, { model, effort }); setModel(next.model); setEffort(next.effort); setEffortAdjusted(!!displayedEffort && next.effort !== displayedEffort); }}>{options?.available && !selectedModel && <option value={model} disabled>{model || t("引擎默认")}</option>}{models.map((m) => <option key={m.id} value={m.id} disabled={defaultUnavailable && !m.id}>{defaultUnavailable && !m.id ? t("跟随引擎默认模型（未设置）") : modelOptionLabel(m, t("跟随引擎默认模型"))}</option>)}</select></label>}
+        <label>{t("推理强度（effort）")}<select aria-label={t("推理强度（effort）")} disabled={catalogLoading || modelsPending} value={displayedEffort} onChange={(e) => { const next = selectModelEffort(selectedModel, model, e.target.value as CreateBotInput["effort"]); if (next) { setModel(next.model); setEffort(next.effort); setEffortAdjusted(false); } }}>{!levels.includes(displayedEffort) && <option value={displayedEffort} disabled>{displayedEffort} · {t("当前模型不支持")}</option>}{levels.map((value) => <option key={value} value={value}>{engine === "deepseek" && value === "off" ? t("关闭推理（off）") : value || t("跟随引擎默认强度")}</option>)}</select></label>
       </div>
       {(engine === "pi" || engine === "omp" || engine === "deepseek" || engine === "cursor") && options?.available && <>{engine === "pi" || engine === "omp" ? <PiModelCatalogNotice engine={engine} status={options.catalogStatus}/> : engine === "cursor" ? options.catalogStatus === "unavailable" && <p role="status">{t("Cursor 模型列表暂不可用；请在主机运行 agent login，然后重新读取模型。仍可跟随引擎默认模型。")}</p> : <DeepSeekModelCatalogNotice status={options.catalogStatus} defaultUnavailable={defaultUnavailable}/>}<button type="button" disabled={busy || catalogLoading || !online || !!pending.current} onClick={() => { refreshEngine.current = engine; reloadCatalog(); }}>{t("重新读取模型")}</button></>}
-      {options?.available && !validSelection && !followsUnavailableDefault && !deepSeekCatalogBlocked(engine, options.catalogStatus) && <p role="alert" className="dashboard-notice">{t("此前选择的模型或推理强度已不可用，请重新选择。")}</p>}
+      {options?.available && !modelsPending && !validSelection && !followsUnavailableDefault && !deepSeekCatalogBlocked(engine, options.catalogStatus) && <p role="alert" className="dashboard-notice">{t("此前选择的模型或推理强度已不可用，请重新选择。")}</p>}
       {effortAdjusted && <p className="dashboard-notice">{t("已调整为此模型支持的思考强度，请确认。")}</p>}
       {engine === "antigravity" && !model && <p className="new-bot-hint">{t("跟随默认模型时也跟随默认强度；选择具体模型后可调整其支持的档位。")}</p>}
     </div>
@@ -152,7 +194,7 @@ export function NewBot({ hostName, localHost = false, connection, close, chat, s
         <p id={`${cliHelp}-dispatcher`} className="new-bot-hint">{t("superagent：你只说目标，它拆分任务，调用本机已装的 CLI 去做。只能在创建时选择。")}<strong className="new-bot-role-advice">{t("刚开始建议先建普通 Bot，这里不勾选。")}</strong></p>
         {dispatcher && <div className="new-bot-role-details"><p className="new-bot-hint">{t("不需要另外建 Bot；过程不占对话列表，只在需要你决定或验收时提醒你。")}</p><p className="new-bot-hint">{t("上面的引擎、模型和推理强度是它自己思考用的；派出去的每张工单可以各自选择。")}</p><details><summary>{t("幕僚长设置")}</summary><DispatcherSettingsFields value={dispatch} change={setDispatch} engines={targets} loading={!catalog}/></details></div>}
       </div>}
-      {permissions && <PermissionSelect value={permission} choices={permissions.choices} defaultChoice={permissions.defaultChoice} change={setPermission}/>}
+      {permissions && <PermissionSelect value={permission} choices={permissions.choices} defaultChoice={permissions.defaultChoice} disabled={catalogLoading || modelsPending} change={setPermission}/>}
     </div>}
     <details><summary>{t("高级设置")}</summary><label>{t("工作区（可选）")}<input value={workspace} placeholder={t("留空，自动创建独立工作区")} onChange={(e) => setWorkspace(e.target.value)} onBlur={() => { if ((engine === "pi" || engine === "omp" || engine === "deepseek") && !pending.current) reloadCatalog(); }}/></label>{savedWorkspaces.items.some(item => item.exists !== false) && <div className="workspace-quick-chips">{savedWorkspaces.items.filter(item => item.exists !== false).map(item => <button key={item.id} type="button" className={`workspace-chip${workspace.trim() === item.path ? " is-selected" : ""}`} title={item.path} onClick={() => { setWorkspace(item.path); if ((engine === "pi" || engine === "omp" || engine === "deepseek") && !pending.current) reloadCatalog(); }}><Folder size={13} aria-hidden="true"/><span>{item.name || workspaceDisplayName(item.path)}</span></button>)}</div>}<p className="new-bot-hint">{t("填写运行 Bot 的主机上的文件夹路径；主机在 VPS 时，请填写 VPS 路径。")}</p></details></fieldset>
     <div className="new-bot-footer">

@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import http from "node:http";
+import type { AgentBusWorkspaceRequest } from "../client-protocol/agent-bus.js";
 
 import { isPeerAllowed, loadBusConfig } from "./bus-config.js";
 import {
@@ -28,6 +29,7 @@ export interface BusTalkRequest {
   protocolVersion?: number;
   capabilities?: string[];
   ext?: Record<string, unknown>;
+  agentBusWorkspace?: AgentBusWorkspaceRequest;
 }
 
 export interface BusTalkResponse {

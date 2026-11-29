@@ -686,6 +686,7 @@ and the existing network/run/delete suites listed in that audit.
 - `attachments.ts`: owner `tarobot attachments list [--conversation ID [--sort size|time] [--offset N]]` and `attachments delete (--ids ID,ID | --conversation ID) --yes`, the same Hub API as File Center › 附件管理.
 - `environment.ts` shares engine search paths across detached service startup, foreground Hub workers and installed-service manifests; `host-engine-path` covers minimal GUI PATH and named CLI overrides.
 - `engine-discovery.ts` appends selected version-manager fallbacks; `runtime/host-engine-settings.ts` applies private Host paths at worker launch. Owner `GET/PUT /api/settings/engines`, Settings → Engine programs and `tarobird engines status|set|reset` share revision-checked, idempotent settings. Existing workers keep their environment until an idle restart. See [discovery, path settings and verification boundaries](client/host-engine-paths-2026-11-13.md); regressions: `host-engine-discovery`, `host-engine-settings`, `host-engine-path`, browser `engine-settings`/`new-bot-catalog`.
+- `NewBot.tsx` reads owner `GET /api/bots/catalog?availabilityOnly=1` before selected-engine models (`engine=<id>`). Only detected CLIs appear in its picker; background discovery and model reads cannot reset a newer selection. Both modes share `BotManager` settings, executable resolution and model cache. The default complete CLI/dispatch catalog and legacy include-engine gates are retained. Regressions: `bot-catalog-availability`, `hub-model-catalog-cache`, browser `new-bot-catalog`/`engine-settings`/`cursor-engine`.
 - `runtime/deepseek-executable.ts` shares DeepSeek selection across worker config, Bot availability, settings and CLI Doctor/init. Windows checks npm, existing PATH and then the fixed Desktop CLI location; explicit paths remain authoritative. Discovery does not modify PATH or inject an auto-discovered environment override. Regressions: `deepseek-windows-discovery`, `deepseek-windows-installation`, `windows-host`, `gateway-environment`, `host-engine-settings`, `host-cli-doctor-environment`. See the [Windows Desktop boundary](client/host-engine-paths-2026-11-13.md#windows-deepseek-desktop-discovery).
 - `runtime/engine-process.ts` launches the exact official Windows Desktop `dsh.cmd` through its own Electron runtime, preserving App-tool pipes, flags, arguments and environment without an intermediate `cmd.exe`. npm and custom launchers retain their prior routes. Regression: `deepseek-desktop-launcher` (matching on every OS; mocked launch routing on Windows in the manually triggered installer workflow). These fixtures do not prove real Harness pipe inheritance or installed-App acceptance.
 - `paths.ts` and `setup.ts` select the same desktop host identity; a legacy Hub is never silently merged.
@@ -5597,3 +5598,22 @@ conversation. Unknown native results stay fenced and receipt reads never replay
 the mutation. Schema 26 requires the corresponding runtime; capability and native
 support are negotiated separately. Focused tests include `hub-conversation-history`,
 `gateway-conversation-history`, `history-gateway-roundtrip` and `host-cli-history`.
+### AgentBus per-run project workspaces (2026-11-29)
+
+The optional group/run workspace choice, resolved execution snapshot and worker
+capability live in src/client-protocol/agent-bus.ts. Hub resolves Host directories
+at admission and authorizes exact dispatched member slots. Physical-path checks
+live in src/runtime/agent-bus-workspace.ts. Hub schema 29 prevents older strict
+configuration readers from opening new state. Gateway rejects a workspace-blind
+coordinator before sending its input. Member Bus requests carry run identifiers
+and resolve directories through authenticated Gateway RPC. Coordinator and all
+member roles use the existing bridge override and temporary sessions; Core
+streaming and final artifact delivery share the frozen coordinator directory.
+
+App AgentBusWorkspacePicker reuses Host saved workspaces. Headless CLI
+bus run --workspace DIRECTORY|bot-defaults uses the same API; bus show includes
+frozen paths. No phone AgentBus management entry or native dependency changes.
+Required regressions: agent-bus-workspace, hub-agent-bus, gateway-agent-bus,
+bus-handler, host-cli-agent-bus, cursor-acp, existing delegation/crew/Bus tests
+and agent-bus-real-runtime browser journeys.
+See [project workspaces](client/agent-bus-project-workspaces.md).

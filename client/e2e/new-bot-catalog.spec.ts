@@ -14,7 +14,7 @@ async function pair(page: Page, hub: HubServer) {
 }
 const openNewBot = async (page: Page) => {
   await page.getByRole("button", { name: "新建", exact: true }).filter({ visible: true }).click();
-  await page.getByRole("menuitem", { name: "新建 Bot", exact: true }).click();
+  await page.getByRole("menuitem", { name: "新建 Bot", exact: true }).or(page.getByRole("button", { name: "新建 Bot", exact: true })).filter({ visible: true }).click();
 };
 
 // A-10: a failed engine catalog read explains the actual cause, and recovers
@@ -58,4 +58,80 @@ test("new Bot catalog failures name their cause and recover without reopening", 
     await expect(page.getByRole("alert").filter({ hasText: "此主机尚未检测到支持的 AI CLI。" })).toBeInViewport();
     await expect(page.getByRole("button", { name: "创建 Bot", exact: true })).toBeDisabled();
   } finally { await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+for (const width of [390, 1360]) test(`detected engines stay selectable during slow models and ignore late selections at ${width}px`, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: 900 });
+  const root = await mkdtemp(path.join(os.tmpdir(), "tarobird-fast-picker-"));
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
+  let releaseSlow!: () => void;
+  const slow = new Promise<void>(resolve => { releaseSlow = resolve; });
+  let slowStarted = false, fullReads = 0, availabilityReads = 0;
+  const entry = (id: string, available = true) => ({ id, available, models: [{ id: id + "-model", efforts: [""] }], defaultModel: id + "-model", defaultEffort: "" });
+  try {
+    await pair(page, hub);
+    await page.route("**/api/bots/catalog*", async route => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("availabilityOnly") === "1") {
+        availabilityReads++;
+        return route.fulfill({ json: { discoveryPending: availabilityReads === 1, engines: [
+          { ...entry("codex"), modelsPending: true }, { ...entry("cursor"), modelsPending: true }, entry("kimi", availabilityReads > 1), entry("omp", false),
+        ] } });
+      }
+      const engine = url.searchParams.get("engine");
+      if (engine === "codex") { slowStarted = true; await slow; }
+      if (!engine) { fullReads++; await slow; }
+      await route.fulfill({ json: { engines: engine ? [entry(engine)] : [entry("codex"), entry("cursor"), entry("kimi", false), entry("omp", false)] } });
+    });
+    const started = Date.now();
+    await openNewBot(page);
+    const engine = page.getByLabel("引擎", { exact: true }), model = page.getByLabel("模型", { exact: true });
+    await expect(engine).toBeEnabled({ timeout: 2500 });
+    await expect.poll(() => slowStarted).toBe(true);
+    // Choosing the already selected engine must not discard its in-flight read.
+    await engine.selectOption("codex");
+    await expect(engine.locator("option[value=omp]")).toHaveCount(0);
+    await expect(model).toBeDisabled();
+    await page.getByLabel("Bot 名称", { exact: true }).fill("Fast picker");
+    await expect(page.getByRole("button", { name: "创建 Bot", exact: true })).toBeDisabled();
+    const elapsed = Date.now() - started;
+    await engine.selectOption("cursor");
+    await expect(model).toBeEnabled(); await expect(model).toHaveValue("cursor-model");
+    await expect(engine.locator("option[value=kimi]")).toHaveCount(1);
+    releaseSlow();
+    await expect(engine).toHaveValue("cursor"); await expect(model).toHaveValue("cursor-model");
+    expect(fullReads).toBe(0);
+    await page.screenshot({ path: info.outputPath(`fast-engine-picker-${width}.png`), fullPage: true });
+    console.log(`Engine picker enabled during held model read (${width}px): ${elapsed} ms`);
+  } finally { releaseSlow(); await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("selecting the current engine keeps its pending read and a failed model read retries in place", async ({ page }) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "tarobird-picker-retry-"));
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0, fail = false;
+  const cursor = { id: "cursor", available: true, models: [{ id: "model-a", efforts: [""] }], defaultModel: "model-a", defaultEffort: "", permissions: { defaultChoice: "normal", choices: [{ id: "normal", label: "normal" }, { id: "bypass", label: "bypass" }] } };
+  try {
+    await pair(page, hub);
+    await page.route("**/api/bots/catalog*", async route => {
+      if (new URL(route.request().url()).searchParams.has("availabilityOnly")) return route.fulfill({ json: { engines: [{ ...cursor, modelsPending: true }] } });
+      reads++;
+      if (reads === 1) await slow;
+      return route.fulfill(fail ? { status: 503, json: { error: "fixture" } } : { json: { engines: [cursor] } });
+    });
+    await openNewBot(page);
+    const engine = page.getByLabel("引擎", { exact: true }), model = page.getByLabel("模型", { exact: true });
+    await expect(engine).toHaveValue("cursor"); await expect.poll(() => reads).toBe(1);
+    await engine.selectOption("cursor"); release();
+    await expect(model).toBeEnabled(); await expect(model).toHaveValue("model-a");
+    await expect(page.getByLabel("权限与批准", { exact: true })).toHaveValue("normal");
+    fail = true; await page.getByRole("button", { name: "重新读取模型", exact: true }).click();
+    const error = page.getByRole("alert").filter({ hasText: "暂时无法读取模型，请重试。" });
+    await expect(error).toBeVisible(); await expect(engine).toBeEnabled();
+    fail = false; await error.getByRole("button", { name: "重新读取", exact: true }).click();
+    await expect(model).toBeEnabled(); await expect(model).toHaveValue("model-a");
+    await expect(error).toHaveCount(0);
+  } finally { release(); await page.close(); await hub.close(); await rm(root, { recursive: true, force: true }); }
 });

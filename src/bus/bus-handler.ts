@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { loadInstanceConfig } from "../state/instance-config.js";
+import { requireAgentBusWorkspace } from "../runtime/agent-bus-workspace.js";
+import type { AgentBusResolvedWorkspace, AgentBusWorkspaceRequest } from "../client-protocol/agent-bus.js";
 
 import type { Bridge } from "../runtime/bridge.js";
 import { appendAuditEventBestEffort } from "../runtime/audit-events.js";
@@ -16,6 +18,7 @@ export function createBusTalkHandler(input: {
   bridge: Pick<Bridge, "handleAuthorizedMessage">;
   stateDir: string;
   instanceName: string;
+  resolveWorkspace?: (request: AgentBusWorkspaceRequest) => Promise<AgentBusResolvedWorkspace>;
 }): BusTalkHandler {
   // Process-local synthetic chat IDs for bus turns, used only for timeline/audit
   // labelling. They must NOT key a persisted session: a per-process counter would
@@ -85,6 +88,11 @@ export function createBusTalkHandler(input: {
 
     try {
       context?.abortSignal?.throwIfAborted();
+      let workspaceOverride: string | undefined;
+      if (req.agentBusWorkspace) {
+        if (!input.resolveWorkspace || req.agentBusWorkspace.coordinatorId !== req.fromInstance) throw new Error("agent_bus_workspace_forbidden");
+        workspaceOverride = await requireAgentBusWorkspace(await input.resolveWorkspace(req.agentBusWorkspace));
+      }
       const result = await input.bridge.handleAuthorizedMessage({
         chatId: busChatId,
         userId: 0,
@@ -92,6 +100,7 @@ export function createBusTalkHandler(input: {
         text: req.prompt,
         files: [],
         sessionIdOverride: ephemeralSessionId,
+        ...(workspaceOverride ? { workspaceOverride } : {}),
         disableRuntimeTimeout: cfg?.disableRuntimeTimeout === true,
         abortSignal: context?.abortSignal,
       });

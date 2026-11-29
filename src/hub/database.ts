@@ -50,7 +50,7 @@ export class HubDatabase {
       await result.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA journal_size_limit=8388608;");
       await result.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
       const version = await result.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'");
-      if (version && !["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28"].includes(version.value)) throw new Error("unsupported_hub_schema_version");
+      if (version && !["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"].includes(version.value)) throw new Error("unsupported_hub_schema_version");
       await result.transaction(async () => {
         await result.exec(SCHEMA);
         if (version && Number(version.value) < 27) {
@@ -225,7 +225,8 @@ export class HubDatabase {
         // 26: native history operations keep durable admission fences that old Hosts must not ignore.
         // 27: designated group reply mode and cross-host per-session group tables.
         // 28: cross-host Superagent dispatch writes per-node settings and remote attempt fields into strict JSON columns, plus durable remote stop intents.
-        await result.run("INSERT OR REPLACE INTO meta VALUES('schema_version','28')");
+        // 29: frozen Agent Bus project directories in strict configuration/run JSON.
+        await result.run("INSERT OR REPLACE INTO meta VALUES('schema_version','29')");
       });
       return result;
     } catch (error) { await result.close().catch(() => undefined); throw error; }

@@ -7,6 +7,12 @@ the reporter's exact installation and restart sequence remain unverified.
 
 ## Behavior
 
+- New Bot's engine picker lists only detected executables. It reads availability
+  first and enables the picker without waiting for CLI model discovery; only the
+  selected engine's models are read. Background environment discovery adds newly
+  found engines without resetting the current selection. Model loading, errors
+  and retry are shown separately; creation waits for a valid model selection.
+  Manual paths and re-detection remain available in the recovery section.
 - Settings → Engine programs shows the selected Host's executable detection,
   effective path, selection source and search directories. New Bot has the
   same recovery controls under “Engine missing? Check CLI paths”. Detection
@@ -122,6 +128,18 @@ installed-App acceptance remains separate from source and fixture validation.
 
 ## Entry points and verification
 
+- Owner catalog API: `GET /api/bots/catalog?availabilityOnly=1` returns executable
+  availability with optional `discoveryPending` and per-engine `modelsPending`.
+  `engine=<id>` reads only that engine's models through the shared cache. Existing
+  include-engine gates and owner authorization apply to both modes. The default
+  full catalog used by the CLI and dispatch is unchanged, so no new CLI command
+  is needed. Older Hosts can still answer the full catalog to the App.
+- Picker regressions: `bot-catalog-availability` covers nonblocking availability,
+  selected-engine reads, manual paths, damaged settings, legacy filters and owner
+  authorization. Browser `new-bot-catalog`, `engine-settings` and `cursor-engine`
+  cover slow models, late responses, same-engine selection, retry, path repair,
+  selection preservation and ordinary Cursor Bot flows at phone/desktop widths.
+  These are source/Chromium checks, separate from native device acceptance.
 - Owner API: `GET/PUT /api/settings/engines`, capability `engines.settings.v1`.
 - CLI: `tarobird engines status`, `engines set` and `engines reset`, using the
   same authenticated owner API. See [operator guide](../host-cli.md).

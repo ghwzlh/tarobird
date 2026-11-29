@@ -15,8 +15,9 @@ import { AgentBusFlow } from "./AgentBusFlow.js";
 import { AgentBusDivision, AgentBusSlots, revealInBusPanel } from "./AgentBusSlots.js";
 import "./agent-bus.css";
 import { isDispatcher } from "./dispatcher.js";
+import { AgentBusWorkspacePicker } from "./AgentBusWorkspacePicker.js";
 
-const configOf = (workspace: AgentBusWorkspace): AgentBusConfig => ({ name: workspace.name, mode: workspace.mode, coordinator: workspace.coordinator, members: workspace.members, maxResearchQuestions: workspace.maxResearchQuestions, maxRevisionRounds: workspace.maxRevisionRounds });
+const configOf = (workspace: AgentBusWorkspace): AgentBusConfig => ({ name: workspace.name, mode: workspace.mode, coordinator: workspace.coordinator, members: workspace.members, maxResearchQuestions: workspace.maxResearchQuestions, maxRevisionRounds: workspace.maxRevisionRounds, ...(workspace.executionWorkspace ? { executionWorkspace: workspace.executionWorkspace } : {}) });
 const blank = (): AgentBusConfig => ({ name: "", mode: "ask", coordinator: { botId: "" }, members: [{ botId: "" }], maxResearchQuestions: 5, maxRevisionRounds: 1 });
 // Draft-only content hidden by a mode switch: members beyond the new mode's
 // slots, and a coordinator task the new mode cannot execute.
@@ -41,12 +42,13 @@ export function AgentBusPanel({ host, hosts, workspaceId, visible, close, select
   const locale = useLocale(), connection = host.connection!;
   const state = useSyncExternalStore(useCallback(listener => connection.subscribe(listener), [connection]), () => connection.state);
   const [detail, setDetail] = useState<AgentBusDetail>();
-  const [config, setConfig] = useState<AgentBusConfig>(blank);
+  const [config, setConfig] = useState<AgentBusConfig>(() => ({ ...blank(), ...(state.agentBusWorkspaceAvailable ? { executionWorkspace: { mode: "bot-defaults" as const } } : {}) }));
   const [nameTouched, setNameTouched] = useState(false);
-  const [baseline, setBaseline] = useState(() => busComparableConfig(blank()));
+  const [baseline, setBaseline] = useState(() => busComparableConfig({ ...blank(), ...(state.agentBusWorkspaceAvailable ? { executionWorkspace: { mode: "bot-defaults" as const } } : {}) }));
   const [loading, setLoading] = useState(!!workspaceId), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [readError, setReadError] = useState("");
   const [task, setTask] = useState(""), [permissions, setPermissions] = useState<CollaborationSnapshot>();
+  const [runWorkspace, setRunWorkspace] = useState<AgentBusConfig["executionWorkspace"]>();
   const [permissionReading, setPermissionReading] = useState(false);
   const [permissionReview, setPermissionReview] = useState(false), [preparation, setPreparation] = useState("");
   const [waitingForServices, setWaitingForServices] = useState(false);
@@ -61,7 +63,7 @@ export function AgentBusPanel({ host, hosts, workspaceId, visible, close, select
   const [tab, setTab] = useState<"configure" | "run">("configure");
   const live = useRef(true), action = useRef(false), generation = useRef(0);
   const request = useRef<{ key: string; id: string } | undefined>(undefined), restartIds = useRef(new Map<string, string>()), abort = useRef<AbortController | undefined>(undefined);
-  const pendingStart = useRef<{ userId: string; workspaceId: string; requestId: string; runId: string; draft: string; draftVersion: number } | undefined>(undefined);
+  const pendingStart = useRef<{ userId: string; workspaceId: string; requestId: string; runId: string; draft: string; draftVersion: number; executionWorkspace?: AgentBusConfig["executionWorkspace"] } | undefined>(undefined);
   const taskVersion = useRef(0), errorRequestId = useRef<string | undefined>(undefined);
   // Keep the original payload as well as its owner/request identity. A missing
   // GET or a rejected response cannot prove that this request never committed.
@@ -110,9 +112,9 @@ export function AgentBusPanel({ host, hosts, workspaceId, visible, close, select
   const fieldsAvailable = ownsDraft && !busy && !active && !loading && (!workspaceId || !!workspace);
   const canEdit = fieldsAvailable && !gone;
   const latestCallbacks = useRef({ changed, reveal }); latestCallbacks.current = { changed, reveal };
-  useEffect(() => { guard({ dirty: dirty || !!task.trim(), busy }); return () => guard({ dirty: false, busy: false }); }, [dirty, task, busy, guard]);
+  useEffect(() => { guard({ dirty: dirty || !!task.trim() || !!runWorkspace, busy }); return () => guard({ dirty: false, busy: false }); }, [dirty, task, runWorkspace, busy, guard]);
   // Reload or window close bypasses the in-app leave prompt; ask there too.
-  const unsaved = dirty || !!task.trim();
+  const unsaved = dirty || !!task.trim() || !!runWorkspace;
   useEffect(() => {
     if (!unsaved) return;
     const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
@@ -137,6 +139,7 @@ export function AgentBusPanel({ host, hosts, workspaceId, visible, close, select
     pendingStart.current = undefined;
     if (request.current?.id === pending.requestId) request.current = undefined;
     setTask(current => taskVersion.current === pending.draftVersion && current === pending.draft ? "" : current);
+    setRunWorkspace(current => JSON.stringify(current) === JSON.stringify(pending.executionWorkspace) ? undefined : current);
     if (errorRequestId.current === pending.requestId) { errorRequestId.current = undefined; setError(""); }
   }, [connection]);
   const read = useCallback(async (reset = false) => {
@@ -308,10 +311,10 @@ export function AgentBusPanel({ host, hosts, workspaceId, visible, close, select
     setPermissions(fresh);
     settleCollaborationRestarts(fresh, workspace.coordinator.botId, restartIds.current);
     if (agentBusCollaborationIssues(fresh, workspace.coordinator.botId, workspace.members.map(member => member.botId)).length) { setError(t("协作服务尚未就绪，请先完成权限准备。")); return; }
-    const text = task.trim(), requestId = receipt(JSON.stringify(["run", workspace.id, editRevision.current, text]));
-    pendingStart.current = { userId, workspaceId: workspace.id, requestId, runId: busStartRunId(userId, requestId), draft: task, draftVersion: taskVersion.current };
+    const text = task.trim(), requestId = receipt(JSON.stringify(["run", workspace.id, editRevision.current, text, runWorkspace]));
+    pendingStart.current = { userId, workspaceId: workspace.id, requestId, runId: busStartRunId(userId, requestId), draft: task, draftVersion: taskVersion.current, executionWorkspace: runWorkspace };
     let run: AgentBusRun;
-    try { run = await connection.http<AgentBusRun>(`/api/agent-buses/${workspace.id}/runs`, { method: "POST", body: JSON.stringify({ requestId, revision: editRevision.current, text }) }); }
+    try { run = await connection.http<AgentBusRun>(`/api/agent-buses/${workspace.id}/runs`, { method: "POST", body: JSON.stringify({ requestId, revision: editRevision.current, text, ...(runWorkspace ? { executionWorkspace: runWorkspace } : {}) }) }); }
     catch (cause) { if (live.current) { errorRequestId.current = requestId; setError(busErrorText(cause)); } return; }
     if (!live.current) return;
     setDetail(old => old && ({ ...old, runs: [run, ...old.runs.filter(item => item.id !== run.id)] })); confirmStart(run); refreshAgentBuses(); reveal(workspace);
@@ -345,7 +348,7 @@ export function AgentBusPanel({ host, hosts, workspaceId, visible, close, select
           <input ref={title} className="agent-bus-name-input" aria-label={t("Bus 名称")} required autoComplete="off" aria-invalid={!!nameIssue || undefined} aria-describedby={nameIssue ? nameHintId : undefined} value={config.name} disabled={!fieldsAvailable} readOnly={gone} placeholder={t("例如：产品评审、研究小组")} onBlur={() => setNameTouched(true)} onChange={event => { setNameTouched(true); update({ ...config, name: event.target.value }); }}/>
           <small id={nameHintId} className="agent-bus-name-hint" aria-live="polite">{nameIssue?.message ?? ""}</small>
         </label>
-        <fieldset className="agent-bus-mode-picker"><legend>{t("协作方式")}</legend>{busModes.map(mode => <button type="button" key={mode} aria-pressed={config.mode === mode} disabled={!canEdit} className={config.mode === mode ? "is-selected" : ""} onClick={() => modeChange(mode)}>{busModeName(mode)}</button>)}</fieldset>
+        {state.agentBusWorkspaceAvailable && <AgentBusWorkspacePicker connection={connection} label={t("小组默认工作区")} value={config.executionWorkspace} disabled={!canEdit} change={executionWorkspace => update({ ...config, executionWorkspace })}/>}<fieldset className="agent-bus-mode-picker"><legend>{t("协作方式")}</legend>{busModes.map(mode => <button type="button" key={mode} aria-pressed={config.mode === mode} disabled={!canEdit} className={config.mode === mode ? "is-selected" : ""} onClick={() => modeChange(mode)}>{busModeName(mode)}</button>)}</fieldset>
         <p className="agent-bus-mode-description">{busModeDescription(config.mode)}</p>
         {config.mode === "crew" && <div className="agent-bus-crew-limits"><div className="agent-bus-crew-options">{(["maxResearchQuestions", "maxRevisionRounds"] as const).map(field => <label key={field}>{field === "maxResearchQuestions" ? t("研究问题上限") : t("修订轮数上限")}<CrewLimitInput label={field === "maxResearchQuestions" ? t("研究问题上限") : t("修订轮数上限")} disabled={!canEdit} value={config[field]} invalid={configIssue?.field === field} hintId={limitHintId} change={value => update({ ...config, [field]: value })}/></label>)}</div>{(configIssue?.field === "maxResearchQuestions" || configIssue?.field === "maxRevisionRounds") && <small id={limitHintId} role="status">{configIssue.message}</small>}</div>}
         <AgentBusSlots config={config} change={change} bots={botList} conversations={host.directory?.conversations ?? []} label={label} editable={canEdit} readOnly={gone} visible={visible && !loading} issue={configIssue} hintId={configHintId} parked={{ members: parked.members.length, coordinatorInstruction: !!parked.coordinatorInstruction?.trim() }}/>
@@ -357,9 +360,9 @@ export function AgentBusPanel({ host, hosts, workspaceId, visible, close, select
         <div className="agent-bus-start-area" hidden={active}>
           {configDirty ? <div className="agent-bus-notice agent-bus-missing-member" role="status"><span>{t("请先保存配置修改。")}</span><button type="button" onClick={showDivision}>{t("返回配置")}</button></div> : unavailableIssue ? <div className="agent-bus-notice agent-bus-missing-member" role="alert"><span>{unavailableIssue.message}</span><button type="button" onClick={showDivision}>{t("重新选择 Bot")}</button></div> : checkingPermissions ? <div className="agent-bus-permission-check" role="status"><LoaderCircle className="spin" size={14}/>{t("正在检查成员权限…")}</div> : !permissionsReady && <div className="agent-bus-permissions"><ShieldCheck size={16}/><strong>{t("准备成员协作权限")}</strong><button disabled={busy || !online} onClick={() => setPermissionReview(true)}>{t("检查并准备")}</button></div>}
           {online && preparation && <p className="agent-bus-notice" role="status">{permissionsReady ? t("成员已就绪") : preparation}</p>}
-          <label className="agent-bus-task"><span>{t("共同目标")}{goalLength > BUS_GOAL_CHARS * 0.9 && <small data-invalid={goalTooLong || undefined}>{goalLength}/{BUS_GOAL_CHARS}</small>}</span><textarea aria-label={t("Bus 共同目标")} aria-describedby={runHintId} aria-invalid={goalTooLong || undefined} rows={3} disabled={busy || active} readOnly={gone} value={task} placeholder={t("本次要达成的目标。每位成员都会收到它和自己的分工。")} onChange={event => { taskVersion.current++; setTask(event.target.value); }}/></label>
+          {state.agentBusWorkspaceAvailable && <AgentBusWorkspacePicker connection={connection} label={t("本次项目工作区")} inherit value={runWorkspace} disabled={busy || active || gone} change={setRunWorkspace}/>}<label className="agent-bus-task"><span>{t("共同目标")}{goalLength > BUS_GOAL_CHARS * 0.9 && <small data-invalid={goalTooLong || undefined}>{goalLength}/{BUS_GOAL_CHARS}</small>}</span><textarea aria-label={t("Bus 共同目标")} aria-describedby={runHintId} aria-invalid={goalTooLong || undefined} rows={3} disabled={busy || active} readOnly={gone} value={task} placeholder={t("本次要达成的目标。每位成员都会收到它和自己的分工。")} onChange={event => { taskVersion.current++; setTask(event.target.value); }}/></label>
         </div>
-        <AgentBusDivision config={executionWorkspace} heading={active ? t("本次分工") : changedSinceRun ? t("最近一次运行的分工") : t("分工")} label={label} edit={active ? undefined : showDivision}/>
+        {latest?.snapshot.execution && <div className="agent-bus-execution-paths"><strong>{t("本次执行目录")}</strong>{[latest.snapshot.coordinator, ...latest.snapshot.members].map((member, index) => <p key={member.conversationId}><span>{label(member.botId)}</span><code>{index === 0 ? latest.snapshot.execution!.coordinator.path : latest.snapshot.execution!.members[index - 1]?.path}</code></p>)}</div>}<AgentBusDivision config={executionWorkspace} heading={active ? t("本次分工") : changedSinceRun ? t("最近一次运行的分工") : t("分工")} label={label} edit={active ? undefined : showDivision}/>
         <AgentBusFlow config={executionWorkspace} workspace={executionWorkspace} run={latest} selected={runIndex} select={index => { setSelectedRunNode(index); const member = [executionWorkspace.coordinator, ...executionWorkspace.members][index + 1]; if (member) focusMember(member.conversationId); }} label={label} conversationLabel={conversationLabel} visible={visible}/>
         {runMember && <div className="agent-bus-record-link"><span><strong>{label(runMember.botId)} · {conversationLabel(runMember.conversationId)}</strong><small>{busMemberStatus(executionWorkspace, latest, runMember)}</small></span><button onClick={() => focusMember(runMember.conversationId)}>{t("查看记录对话")}<ArrowUp size={13}/></button></div>}
         <button className="agent-bus-reveal" onClick={() => reveal(executionWorkspace)}>{t("在面板中显示成员对话")}</button>

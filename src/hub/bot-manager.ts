@@ -73,6 +73,7 @@ export class BotManager {
   private settingsBlocked = new Set<string>();
   /** Engine model lists shared by every catalog reader of this Hub. */
   private catalogCache?: ModelCatalogCache;
+  private availabilityDiscovery?: { pending: boolean; at: number };
   private readonly engineSettings: HubEngineSettings;
   private get catalogs(): ModelCatalogCache { return this.catalogCache ??= new ModelCatalogCache({ deepseekCatalogHome: deepseekCatalogHome(this.directory) }); }
   constructor(readonly store: HubStore, readonly directory: string, readonly options: BotManagerOptions, readonly instanceUrl: () => string, readonly changed: (id: string) => Promise<void>, readonly warn?: (line: string) => void) {
@@ -141,14 +142,34 @@ export class BotManager {
     const runtime = id === "antigravity" && await this.antigravityAcp(env) ? "acp" as const : undefined;
     return { ...this.engineEntry(id, available, result, runtime), readAt: result.readAt, ...(result.stale ? { stale: true as const } : {}) };
   }
-  /** The complete catalog the App, the CLI and dispatch read: every engine. */
-  async catalog(workspace?: string, freshEngine?: InstanceEngine, options: { forceRefresh?: boolean } = {}): Promise<BotCatalog> {
+  /** Shared App/CLI/dispatch catalog; the default read still includes every engine. */
+  async catalog(workspace?: string, freshEngine?: InstanceEngine, options: { forceRefresh?: boolean; availabilityOnly?: boolean; engine?: InstanceEngine } = {}): Promise<BotCatalog> {
     const forceRefresh = !!freshEngine || !!options.forceRefresh;
+    if (options.availabilityOnly) {
+      // Resolve existing PATH/manual/cached executables immediately. Login-shell,
+      // package-manager and model processes must not hold the engine picker closed.
+      void this.env; // Preserve strict settings-file failures.
+      if (!this.availabilityDiscovery || forceRefresh || (!this.availabilityDiscovery.pending && Date.now() - this.availabilityDiscovery.at >= 30_000)) {
+        const discovery = { pending: true, at: Date.now() };
+        void this.ensureDiscovery({ forceRefresh }).finally(() => { discovery.pending = false; discovery.at = Date.now(); });
+        this.availabilityDiscovery = discovery;
+      }
+      const env = this.env, bins = this.engineBinaries(env);
+      return {
+        discoveryPending: this.availabilityDiscovery.pending,
+        engines: (Object.keys(bins) as InstanceEngine[]).map(id => ({
+          ...this.engineEntry(id, !!resolveEngineExecutable(bins[id], env), { choices: [{ id: "", efforts: [""] }] }),
+          modelsPending: true,
+        })),
+      };
+    }
     await this.refreshEnvironment(forceRefresh);
     void this.env;
     // refreshEnvironment() just did the one registry query this re-detect needs.
-    await this.ensureDiscovery({ forceRefresh, registryRefreshed: true, allowStale: true });
-    const ids = Object.keys(this.engineBinaries()) as InstanceEngine[];
+    const discovery = this.ensureDiscovery({ forceRefresh, registryRefreshed: true, allowStale: true });
+    // A known executable can answer its model list while other paths are probed.
+    if (!options.engine || !this.engineAvailable(options.engine)) await discovery;
+    const ids = options.engine ? [options.engine] : Object.keys(this.engineBinaries()) as InstanceEngine[];
     return { engines: await Promise.all(ids.map(async id => {
       const { readAt: _readAt, stale: _stale, ...entry } = await this.engineCatalog(id, workspace, { refresh: freshEngine === id }, true);
       return entry;

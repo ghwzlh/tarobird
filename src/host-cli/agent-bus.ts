@@ -5,7 +5,7 @@ import { z } from "zod";
 import { idSchema } from "../client-protocol/index.js";
 import {
   agentBusConfigSchema, agentBusCreateSchema, agentBusDeleteSchema, agentBusMemberSchema,
-  agentBusStartSchema, agentBusStopSchema, agentBusUpdateSchema,
+  agentBusStartSchema, agentBusStopSchema, agentBusUpdateSchema, agentBusExecutionSchema, agentBusResolvedWorkspaceSchema,
   type AgentBusDetail, type AgentBusRun, type AgentBusWorkspace,
 } from "../client-protocol/agent-bus.js";
 import type { LocalHostClient } from "./client.js";
@@ -21,6 +21,7 @@ export interface AgentBusCommandOptions {
   abandon?: boolean;
   coordinator?: string;
   members?: string;
+  workspace?: string;
 }
 
 const timestamp = z.number().int().nonnegative();
@@ -31,6 +32,7 @@ const runSummarySchema = z.object({
 });
 const memberSchema = agentBusMemberSchema.extend({ conversationId: idSchema });
 const snapshotSchema = agentBusConfigSchema.safeExtend({
+  execution: agentBusExecutionSchema.optional(),
   coordinator: memberSchema, members: z.array(memberSchema).min(1).max(11),
   maxResearchQuestions: agentBusConfigSchema.shape.maxResearchQuestions.removeDefault(),
   maxRevisionRounds: agentBusConfigSchema.shape.maxRevisionRounds.removeDefault(),
@@ -40,6 +42,7 @@ const runSchema: z.ZodType<AgentBusRun> = runSummarySchema.extend({
     id: idSchema, botId: idSchema, conversationId: idSchema,
     status: z.enum(["running", "completed", "failed", "cancelled"]),
     messageId: idSchema.optional(), startedAt: timestamp, finishedAt: timestamp.optional(), error: z.string().optional(),
+    executionWorkspace: agentBusResolvedWorkspaceSchema.optional(),
   })),
 });
 const workspaceSchema: z.ZodType<AgentBusWorkspace> = agentBusConfigSchema.safeExtend({
@@ -59,7 +62,7 @@ export async function runAgentBusCommand(
 ) {
   const allowed: Record<string, string[]> = {
     list: [], show: [], create: ["from", "request-id"], update: ["from", "revision"],
-    run: ["text-file", "revision", "request-id"], stop: ["run", "request-id", "abandon"], delete: ["revision", "yes"],
+    run: ["text-file", "revision", "request-id", "workspace"], stop: ["run", "request-id", "abandon"], delete: ["revision", "yes"],
     permissions: [], prepare: ["coordinator", "members", "yes", "request-id"],
   };
   if (!command || !Object.hasOwn(allowed, command)) throw new Error("用法：tarobot bus list|show|create|update|run|stop|delete|permissions|prepare；请执行 tarobot --help。");
@@ -124,7 +127,7 @@ export async function runAgentBusCommand(
   }
   const revision = idSchema.parse(options.revision);
   const text = await readInput(required(options["text-file"], "缺少 --text-file UTF-8 任务文件。"), 48_000 * 4);
-  const input = agentBusStartSchema.parse({ requestId, revision, text });
+  const input = agentBusStartSchema.parse({ requestId, revision, text, ...(options.workspace !== undefined ? { executionWorkspace: options.workspace === "bot-defaults" ? { mode: "bot-defaults" } : { mode: "project", path: options.workspace } } : {}) });
   // Preserve the original ID, revision and text on an uncertain response. Do not
   // refresh the revision, retry, or start a second run behind the operator's back.
   receipt(requestId);

@@ -33,6 +33,57 @@ describe("Hub Agent Bus workspaces", () => {
   });
   afterEach(async () => { await hub.close(); await rm(root, { recursive: true, force: true }); });
 
+  it("freezes a project per run, authorizes exact roles and includes the selection in request identity", async () => {
+    const first = path.join(root, "项目 A"), second = path.join(root, "project B");
+    await mkdir(first); await mkdir(second);
+    const bus = await buses().create("owner", { requestId: "project-create", config: config({ executionWorkspace: { mode: "project", path: first } }) });
+    const input = { requestId: "project-run", revision: bus.revision, text: "inspect project" };
+    const run = await buses().start("owner", bus.id, input);
+    expect(run.snapshot.execution?.members.map(item => item.path)).toEqual([first, first]);
+    await dispatch(run.messageId);
+    const request = { runId: run.id, messageId: run.messageId, coordinatorId: "alpha", memberIndex: 0 };
+    expect(await buses().resolveMemberWorkspace("beta", request)).toEqual(run.snapshot.execution!.members[0]);
+    await expect(buses().resolveMemberWorkspace("gamma", request)).rejects.toThrow("agent_bus_workspace_forbidden");
+    await expect(buses().resolveMemberWorkspace("beta", { ...request, coordinatorId: "gamma" })).rejects.toThrow("agent_bus_workspace_forbidden");
+    await expect(buses().start("owner", bus.id, { ...input, executionWorkspace: { mode: "project", path: second } })).rejects.toThrow("idempotency_conflict");
+    await buses().event("alpha", { type: "run.finished", runId: run.id, messageId: run.messageId, status: "completed" });
+    await expect(buses().resolveMemberWorkspace("beta", request)).rejects.toThrow("agent_bus_workspace_forbidden");
+    const next = await buses().start("owner", bus.id, { ...input, requestId: "project-run-b", executionWorkspace: { mode: "project", path: second } });
+    expect(next.snapshot.execution?.coordinator.path).toBe(second);
+    expect(next.snapshot.execution?.coordinator.projectId).not.toBe(run.snapshot.execution?.coordinator.projectId);
+    expect((await buses().detail("owner", bus.id)).runs.find(item => item.id === run.id)?.snapshot.execution?.coordinator.path).toBe(first);
+    expect((await buses().detail("owner", bus.id)).workspace.executionWorkspace).toEqual({ mode: "project", path: first });
+  });
+
+  it("rejects unavailable projects and incompatible member workers before queuing", async () => {
+    const bus = await buses().create("owner", { requestId: "project-invalid", config: config() });
+    for (const target of ["relative", path.join(root, "absent")]) {
+      await expect(buses().start("owner", bus.id, { requestId: "invalid-project", revision: bus.revision, text: "task", executionWorkspace: { mode: "project", path: target } })).rejects.toThrow("agent_bus_workspace_unavailable");
+    }
+    const incompatible = new HubAgentBuses(hub.store, { workerCapable: () => true, workspaceCapable: id => id !== "beta", stop: async () => null, conversationsCreated: () => {} });
+    await expect(incompatible.start("owner", bus.id, { requestId: "old-member", revision: bus.revision, text: "task", executionWorkspace: { mode: "project", path: root } })).rejects.toThrow("agent_bus_workspace_update_required");
+    expect((await buses().detail("owner", bus.id)).runs).toEqual([]);
+  });
+
+  it("freezes each Bot default on admission, survives reload and revokes role authorization on stop", async () => {
+    const defaults = new Map<string, string>();
+    for (const id of ids) { const target = path.join(root, id); await mkdir(target); defaults.set(id, target); }
+    const hooks = { hostId: "fixture-host", workerCapable: () => true, workspaceCapable: () => true,
+      workspacePath: async (id: string) => defaults.get(id)!, stop: async () => null, conversationsCreated: () => {} };
+    const service = new HubAgentBuses(hub.store, hooks);
+    const bus = await service.create("owner", { requestId: "defaults", config: config({ executionWorkspace: { mode: "bot-defaults" } }) });
+    const input = { requestId: "defaults-run", revision: bus.revision, text: "task" }, run = await service.start("owner", bus.id, input);
+    defaults.set("beta", root);
+    expect((await service.start("owner", bus.id, input)).snapshot.execution).toEqual(run.snapshot.execution);
+    const reloaded = new HubAgentBuses(hub.store, hooks);
+    expect((await reloaded.detail("owner", bus.id)).runs[0]?.snapshot.execution?.members[0]?.path).toBe(path.join(root, "beta"));
+    await dispatch(run.messageId);
+    const request = { runId: run.id, messageId: run.messageId, coordinatorId: "alpha", memberIndex: 0 };
+    expect((await reloaded.resolveMemberWorkspace("beta", request)).path).toBe(path.join(root, "beta"));
+    await reloaded.stop("owner", bus.id, run.id, { requestId: "defaults-stop" });
+    await expect(reloaded.resolveMemberWorkspace("beta", request)).rejects.toThrow("agent_bus_workspace_forbidden");
+  });
+
   it.each(["review this change", "/review this change", "/stop"])("keeps Bus goal %s behind an active turn without dispatching editable prompts", async text => {
     await hub.store.db.run("UPDATE bots SET engine='codex' WHERE id='alpha'");
     const queue = new HubPromptQueue(hub.store);
@@ -93,16 +144,18 @@ describe("Hub Agent Bus workspaces", () => {
     expect((await buses().detail("owner", bus.id)).runs[0]!.stages[0]).toMatchObject({ botId: "alpha", conversationId: reordered.members[0]!.conversationId });
   });
 
-  it("upgrades old definitions and queued snapshots without adding tasks or changing dispatch", async () => {
+  it.each([18, 28])("upgrades schema %i definitions and queued snapshots without adding tasks or changing dispatch", async version => {
     const bus = await buses().create("owner", { requestId: "old-config", config: config({ mode: "chain" }) });
     const run = await buses().start("owner", bus.id, { requestId: "old-run", revision: bus.revision, text: "original task" });
     const before = await buses().dispatch("alpha", run.messageId);
-    await hub.store.db.run("UPDATE meta SET value='18' WHERE key='schema_version'");
+    await hub.store.db.run("UPDATE meta SET value=? WHERE key='schema_version'", [String(version)]);
     await hub.close(); hub = await HubServer.start({ stateDir: root });
     expect(await buses().dispatch("alpha", run.messageId)).toEqual(before);
     expect((await buses().detail("owner", bus.id)).workspace).toMatchObject({ coordinator: bus.coordinator, members: bus.members });
     expect((await buses().detail("owner", bus.id)).runs[0]!.snapshot).toEqual(run.snapshot);
     expect(before).not.toHaveProperty("instructions");
+    expect(before).not.toHaveProperty("execution");
+    expect(await hub.store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "29" });
   });
 
   it("creates dedicated chats idempotently, enforces CAS and keeps chats on delete", async () => {
@@ -658,15 +711,15 @@ describe("Hub Agent Bus workspaces", () => {
     expect(await runAgentBusCommand({ request }, "delete", created.id, { revision: updated.revision, yes: true })).toEqual({ ok: true });
   });
 
-  it("marks the database as schema 28 so an older Hub refuses it instead of misreading run inputs", async () => {
-    expect(await hub.store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "28" });
+  it("marks the database as schema 29 so an older Hub refuses it instead of misreading run inputs", async () => {
+    expect(await hub.store.db.get("SELECT value FROM meta WHERE key='schema_version'")).toEqual({ value: "29" });
     // A runtime package declaring the previous range cannot open this state.
     const old = path.join(root, "old-runtime");
     await rm(old, { recursive: true, force: true });
     await mkdir(path.join(old, "dist", "src"), { recursive: true });
-    await writeFile(path.join(old, "package.json"), JSON.stringify({ tarobotHostUpdate: { format: 1, minHubSchema: 1, maxHubSchema: 18 }, tarobotHubSchema: 18 }));
-    await expect(assertHostRuntimeCompatible(root, path.join(old, "dist", "src", "index.js"))).rejects.toThrow("host_schema_incompatible:28:runtime_1-18");
-    expect(JSON.parse(await readFile(path.resolve("package.json"), "utf8")).tarobotHostUpdate.maxHubSchema).toBe(28);
+    await writeFile(path.join(old, "package.json"), JSON.stringify({ tarobotHostUpdate: { format: 1, minHubSchema: 1, maxHubSchema: 28 } }));
+    await expect(assertHostRuntimeCompatible(root, path.join(old, "dist", "src", "index.js"))).rejects.toThrow("host_schema_incompatible:29:runtime_1-28");
+    expect(JSON.parse(await readFile(path.resolve("package.json"), "utf8")).tarobotHostUpdate.maxHubSchema).toBe(29);
   });
 
   it("settles a deleted coordinator's run and member records through the delete route without a Bus read", async () => {

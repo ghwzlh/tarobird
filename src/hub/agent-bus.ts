@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Block, CardElement, Conversation, HubEvent } from "../client-protocol/index.js";
 import {
-  AGENT_BUS_STAGE_EXTRA, AGENT_BUS_STAGE_LIMIT, agentBusConfigSchema, agentBusCreateSchema, agentBusDeleteSchema,
+  AGENT_BUS_STAGE_EXTRA, AGENT_BUS_STAGE_LIMIT, agentBusConfigSchema, agentBusCreateSchema, agentBusDeleteSchema, agentBusExecutionSchema, agentBusWorkspaceChoiceSchema, agentBusWorkspaceRequestSchema,
   agentBusEventSchema, agentBusModeSchema, agentBusMemberSchema, agentBusStageRecordSchema, agentBusStartSchema, agentBusStopSchema, agentBusUpdateSchema,
   type AgentBusConfig, type AgentBusDetail, type AgentBusDispatch, type AgentBusMember, type AgentBusRun,
   type AgentBusRunStatus, type AgentBusRunSummary, type AgentBusStage, type AgentBusStageStatus, type AgentBusWorkspace,
 } from "../client-protocol/agent-bus.js";
+import { resolveAgentBusWorkspace } from "../runtime/agent-bus-workspace.js";
+import type { AgentBusResolvedWorkspace } from "../client-protocol/agent-bus.js";
 import { nativeRun } from "../client-protocol/run.js";
 import { describeBusFailure } from "../bus/error-presentation.js";
 import { HubError, newId, type HubStore, type TransactionGuard } from "./store.js";
@@ -23,6 +25,7 @@ const memberSchema = agentBusMemberSchema.extend({ conversationId: z.string() })
 const storedSchema = z.object({
   name: z.string(), mode: agentBusModeSchema, coordinator: memberSchema, members: z.array(memberSchema),
   maxResearchQuestions: z.number().int(), maxRevisionRounds: z.number().int(),
+  executionWorkspace: agentBusWorkspaceChoiceSchema.optional(), execution: agentBusExecutionSchema.optional(),
 }).strict();
 type Stored = z.infer<typeof storedSchema>;
 type WorkspaceRow = { id: string; owner_id: string; revision: string; config_json: string; created_at: number; updated_at: number };
@@ -30,6 +33,9 @@ type RunRow = { id: string; workspace_id: string; owner_id: string; coordinator_
 type StageRow = { run_id: string; id: string; bot_id: string; conversation_id: string; status: AgentBusStageStatus; message_id: string | null; started_at: number; finished_at: number | null; error: string | null; seq: number };
 
 export interface AgentBusHooks {
+  workspaceCapable?(botId: string): boolean | undefined;
+  workspacePath?(botId: string): Promise<string>;
+  hostId?: string;
   /** `undefined` while the Bot has no attached worker. */
   workerCapable(botId: string): boolean | undefined;
   stop(botId: string, params: { runId: string; messageId: string }): Promise<unknown>;
@@ -130,7 +136,7 @@ export class HubAgentBuses {
    * ordinary durable queue. The run record commits in the same transaction. */
   async start(userId: string, id: string, raw: unknown, validate?: TransactionGuard): Promise<AgentBusRun> {
     const input = agentBusStartSchema.parse(raw);
-    const runId = `abr_${digest([userId, input.requestId]).slice(0, 32)}`, payload = digest(["run", id, input.revision, input.text]);
+    const runId = `abr_${digest([userId, input.requestId]).slice(0, 32)}`, payload = digest(["run", id, input.revision, input.text, ...(input.executionWorkspace ? [input.executionWorkspace] : [])]);
     return this.transaction(validate, async () => {
       await this.store.requireOwner(userId);
       if (await this.replayed(userId, input.requestId, "run", payload)) return { value: await this.run(await this.runRow(userId, id, runId)), events: [] };
@@ -140,6 +146,20 @@ export class HubAgentBuses {
       if (await this.db.get(`SELECT 1 FROM agent_bus_runs WHERE workspace_id=? AND status IN ${ACTIVE_SQL}`, [id])) throw new HubError("agent_bus_busy", 409);
       const snapshot = storedSchema.parse(JSON.parse(row.config_json));
       for (const member of [snapshot.coordinator, ...snapshot.members]) await this.checkParticipant(userId, member);
+      const choice = input.executionWorkspace ?? snapshot.executionWorkspace;
+      if (choice) {
+        const participants = [snapshot.coordinator, ...snapshot.members];
+        for (const member of participants) if (this.hooks.workspaceCapable?.(member.botId) === false) throw new HubError("agent_bus_workspace_update_required", 409);
+        const hostId = this.hooks.hostId ?? "local-host";
+        const directories = await Promise.all(participants.map(async member => {
+          const rawPath = choice.mode === "project" ? choice.path : await this.hooks.workspacePath?.(member.botId);
+          if (!rawPath) throw new HubError("agent_bus_workspace_unavailable", 400);
+          try { return await resolveAgentBusWorkspace(rawPath, hostId); }
+          catch { throw new HubError("agent_bus_workspace_unavailable", 400); }
+        }));
+        snapshot.executionWorkspace = choice;
+        snapshot.execution = { hostId, coordinator: directories[0]!, members: directories.slice(1) };
+      }
       // An older worker would strip the run marker and answer the prompt as chat.
       if (this.hooks.workerCapable(snapshot.coordinator.botId) === false) throw new HubError("agent_bus_worker_update_required", 409);
       const sent = await this.store.sendMessageInTransaction(userId, { conversationId: snapshot.coordinator.conversationId, clientMsgId: `agentbus_${runId}`,
@@ -210,10 +230,26 @@ export class HubAgentBuses {
       if (!run) return undefined;
       const snapshot = storedSchema.parse(JSON.parse(run.snapshot_json));
       return { runId: run.id, workspaceId: run.workspace_id, mode: snapshot.mode, members: snapshot.members.map(member => member.botId),
+        ...(snapshot.execution ? { execution: snapshot.execution } : {}),
         coordinatorConversationId: snapshot.coordinator.conversationId, conversations: snapshot.members.map(member => member.conversationId),
         ...(snapshot.members.some(member => member.instruction) ? { instructions: snapshot.members.map(member => member.instruction ?? "") } : {}),
         ...(snapshot.coordinator.instruction ? { coordinatorInstruction: snapshot.coordinator.instruction } : {}),
         maxResearchQuestions: snapshot.maxResearchQuestions, maxRevisionRounds: snapshot.maxRevisionRounds, ...(run.stop_requested ? { stopRequested: true } : {}) };
+    });
+  }
+  /** Resolve only a live, dispatched role from the immutable owner-approved run.
+   * The caller supplies identifiers, never an executable directory. */
+  resolveMemberWorkspace(botId: string, raw: unknown): Promise<AgentBusResolvedWorkspace> {
+    const request = agentBusWorkspaceRequestSchema.parse(raw);
+    return this.db.serial(async () => {
+      const row = await this.db.get<RunRow>("SELECT * FROM agent_bus_runs WHERE id=? AND message_id=? AND coordinator_id=?", [request.runId, request.messageId, request.coordinatorId]);
+      if (!row || terminal(row.status) || row.stop_requested) throw new HubError("agent_bus_workspace_forbidden", 403);
+      const delivery = await this.db.get<{ status: string; dispatched: number }>("SELECT status,dispatched FROM deliveries WHERE message_id=? AND bot_id=?", [row.message_id, row.coordinator_id]);
+      const snapshot = storedSchema.parse(JSON.parse(row.snapshot_json));
+      if (delivery?.status !== "pending" || !delivery.dispatched || snapshot.members[request.memberIndex]?.botId !== botId || !snapshot.execution)
+        throw new HubError("agent_bus_workspace_forbidden", 403);
+      if (this.hooks.workspaceCapable?.(botId) === false) throw new HubError("agent_bus_workspace_update_required", 409);
+      return snapshot.execution.members[request.memberIndex]!;
     });
   }
   /** Observation from the coordinator worker executing this run's own input.
@@ -259,7 +295,11 @@ export class HubAgentBuses {
   /** Caller holds the queue claim transaction. A worker without the run
    * capability never receives a run input: it would drop the marker and answer
    * the prompt as chat. Such inputs fail here, once; other messages continue. */
-  async rejectForWorkerInTransaction(botId: string, messageIds: string[]): Promise<HubEvent[]> {
+  async rejectWorkspaceForWorker(botId: string, messageId: string): Promise<void> {
+    const events = await this.db.transaction(() => this.rejectForWorkerInTransaction(botId, [messageId], "agent_bus_workspace_update_required"));
+    this.store.emitCommitted(events);
+  }
+  async rejectForWorkerInTransaction(botId: string, messageIds: string[], error = "agent_bus_worker_update_required"): Promise<HubEvent[]> {
     const events: HubEvent[] = [];
     for (const messageId of messageIds) {
       const run = await this.db.get<RunRow>("SELECT * FROM agent_bus_runs WHERE message_id=? AND coordinator_id=?", [messageId, botId]);
@@ -272,7 +312,7 @@ export class HubAgentBuses {
         elements: [{ type: "markdown", text: "发起 Bot 的运行环境尚不支持 Agent Bus，这项任务没有作为普通消息执行。请更新该 Bot 后重新启动。" }],
         ...(delivery.dispatched ? {} : { extra: { promptQueue: { state: "cancelled", botId } } }) }] }));
       events.push(await this.store.queueEventInTransaction(run.conversation_id, botId));
-      if (!terminal(run.status)) events.push(...await this.finish(run, delivery.dispatched ? "interrupted" : "failed", "agent_bus_worker_update_required"));
+      if (!terminal(run.status)) events.push(...await this.finish(run, delivery.dispatched ? "interrupted" : "failed", error));
     }
     return events;
   }
@@ -332,14 +372,20 @@ export class HubAgentBuses {
     return { ...summary(row), ...(row.status === "stopping" && row.stop_requested && this.hooks.workerCapable(row.coordinator_id) === undefined ? { canAbandon: true } : {}) };
   }
   private async run(row: RunRow): Promise<AgentBusRun> {
+    const snapshot = storedSchema.parse(JSON.parse(row.snapshot_json));
     const stages = await this.db.all<StageRow>("SELECT * FROM agent_bus_stages WHERE run_id=? ORDER BY seq", [row.id]);
-    return { ...this.summary(row), text: row.text, snapshot: storedSchema.parse(JSON.parse(row.snapshot_json)), stages: stages.map((stage): AgentBusStage => ({ id: stage.id, botId: stage.bot_id, conversationId: stage.conversation_id, status: stage.status,
+    return { ...this.summary(row), text: row.text, snapshot, stages: stages.map((stage): AgentBusStage => ({ id: stage.id, botId: stage.bot_id, conversationId: stage.conversation_id, status: stage.status,
+      ...(snapshot.execution ? { executionWorkspace: stage.conversation_id === snapshot.coordinator.conversationId ? snapshot.execution.coordinator : snapshot.execution.members[snapshot.members.findIndex(member => member.conversationId === stage.conversation_id)] } : {}),
       ...(stage.message_id ? { messageId: stage.message_id } : {}), startedAt: stage.started_at, ...(stage.finished_at !== null ? { finishedAt: stage.finished_at } : {}), ...(stage.error ? { error: stage.error } : {}) })) };
   }
   /** Validates owner-managed same-host Bots and explicit conversations, and
    * idempotently creates one dedicated direct conversation per omitted binding. */
   private async resolve(userId: string, workspaceId: string, raw: AgentBusConfig, previous?: Stored): Promise<{ stored: Stored; created: Conversation[] }> {
     const config = agentBusConfigSchema.parse(raw), created: Conversation[] = [];
+    if (config.executionWorkspace?.mode === "project") {
+      try { await resolveAgentBusWorkspace(config.executionWorkspace.path, this.hooks.hostId ?? "local-host"); }
+      catch { throw new HubError("agent_bus_workspace_unavailable", 400); }
+    }
     const used = new Set<string>();
     const reserved = new Set([config.coordinator, ...config.members].flatMap(member => member.conversationId ? [member.conversationId] : []));
     const bind = async (member: AgentBusConfig["coordinator"], slot: number): Promise<AgentBusMember> => {
@@ -380,7 +426,7 @@ export class HubAgentBuses {
     const coordinator = unique(await bind(config.coordinator, -1)), members: AgentBusMember[] = [];
     for (const [index, member] of config.members.entries()) members.push(unique(await bind(member, index)));
     if (previous) created.push(...await this.maintainTitles(userId, workspaceId, previous, config, [coordinator, ...members]));
-    return { stored: { name: config.name, mode: config.mode, coordinator, members, maxResearchQuestions: config.maxResearchQuestions, maxRevisionRounds: config.maxRevisionRounds }, created };
+    return { stored: { name: config.name, mode: config.mode, coordinator, members, maxResearchQuestions: config.maxResearchQuestions, maxRevisionRounds: config.maxRevisionRounds, ...(config.executionWorkspace ? { executionWorkspace: config.executionWorkspace } : {}) }, created };
   }
   /** A binding alone is not title ownership: it may be ordinary history or a
    * different Bus's record. Verify the creation key and the exact old title. */
@@ -445,8 +491,10 @@ export class HubAgentBuses {
     // An archived or no longer private conversation receives no new record;
     // the stage still reports the real execution status.
     if (!await this.recordWritable(member)) return undefined;
+    const directory = snapshot.execution?.members[snapshot.members.findIndex(slot => slot.conversationId === member.conversationId)];
     const card: Block = { type: "card", title: `Agent Bus · ${snapshot.name}`, ...template(status), elements: [
       { type: "markdown", text: statusLine(snapshot, seq, status) },
+      ...(directory ? [{ type: "collapsible" as const, text: "项目工作区", open: false, children: [{ type: "markdown" as const, text: directory.path }] }] : []),
       ...(member.instruction ? [{ type: "collapsible" as const, text: "本环节任务", open: member.instruction.length <= 400,
         children: [{ type: "markdown" as const, text: member.instruction }] }] : []),
       ...(prompt ? [{ type: "collapsible" as const, text: "发给此成员的任务", open: false, children: [{ type: "markdown" as const, text: prompt }] }] : []),

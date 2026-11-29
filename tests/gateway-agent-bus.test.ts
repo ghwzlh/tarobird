@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { WebSocket, WebSocketServer } from "ws";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -306,7 +306,7 @@ describe("Agent Bus runs through the real Gateway and local Bus", () => {
       await mkdir(dir(id), { recursive: true });
       await writeFile(path.join(dir(id), "config.json"), JSON.stringify({ engine: "codex", locale: "en", approvalMode: "bypass", bus: { peers: ids.filter(peer => peer !== id), secret: randomBytes(32).toString("hex") } }));
       engines.set(id, async input => ({ text: `${id} says: ${firstLine(input.text)}`, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.01 } }));
-      if (id !== "alpha") listeners.push((await startGatewayBus(dir(id), id, { handleAuthorizedMessage: engine(id) }))!);
+      if (id !== "alpha") listeners.push((await startGatewayBus(dir(id), id, { handleAuthorizedMessage: engine(id) }, request => hub.agentBuses.resolveMemberWorkspace(id, request)))!);
     }
     engines.set("alpha", async input => input.sessionIdOverride?.startsWith("tarobot-crew-")
       ? { text: "Question one\nQuestion two" } : { text: `alpha own answer: ${firstLine(input.text)}`, usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.02 } });
@@ -339,6 +339,61 @@ describe("Agent Bus runs through the real Gateway and local Bus", () => {
     expect(records[0]).toMatchObject({ authorType: "bot", authorId: botId, status });
     expect(blocksText(records[0]!.blocks)).toContain(content);
   }
+
+  it.each(["ask", "fan", "chain", "verify", "crew"] as const)("%s: reuses one team across projects with frozen directories and fresh sessions", async mode => {
+    const projectA = path.join(root, "项目 A"), projectB = path.join(root, "project B");
+    await mkdir(projectA); await mkdir(projectB);
+    const outputs = new Map(engines);
+    for (const id of ids) engines.set(id, async turn => {
+      if (!turn.workspaceOverride) throw new Error("workspace_not_forwarded");
+      await writeFile(path.join(turn.workspaceOverride, id + ".txt"), turn.text);
+      return outputs.get(id)!(turn);
+    });
+    const members = mode === "crew" ? ["beta", "gamma", "delta", "epsilon"] : mode === "ask" || mode === "verify" ? ["alpha"] : ["beta", "alpha"];
+    const bus = await hub.agentBuses.create("owner", { requestId: "project-team", config: {
+      name: "Reusable development team", mode, coordinator: { botId: "alpha" }, members: members.map(botId => ({ botId })),
+      executionWorkspace: { mode: "project", path: projectA }, maxResearchQuestions: 2,
+    } });
+    const before = await readFile(path.join(dir("alpha"), "config.json"), "utf8");
+    for (const [index, project] of [projectA, projectB].entries()) {
+      const offset = [...calls.values()].flat().length;
+      await hub.agentBuses.start("owner", bus.id, { requestId: "project-run-" + index, revision: bus.revision, text: "Project " + index + " goal",
+        ...(index ? { executionWorkspace: { mode: "project", path: project } } : {}) });
+      const run = await finished(bus.id), physical = await realpath(project);
+      expect(run.status).toBe("completed");
+      expect(run.stages.length).toBeGreaterThan(0);
+      expect(run.stages.every(stage => stage.executionWorkspace?.path === physical)).toBe(true);
+      const turns = [...calls.values()].flat();
+      expect(turns.length).toBeGreaterThan(offset);
+      expect(turns.every(turn => [projectA, projectB].includes(turn.workspaceOverride!))).toBe(true);
+      expect(new Set(turns.map(turn => turn.sessionIdOverride)).size).toBe(turns.length);
+      for (const id of new Set(members)) expect(await readFile(path.join(project, id + ".txt"), "utf8")).toContain("Project " + index + " goal");
+    }
+    expect(await readFile(path.join(dir("alpha"), "config.json"), "utf8")).toBe(before);
+    const history = await detail(bus.id);
+    expect(history.workspace.executionWorkspace).toEqual({ mode: "project", path: projectA });
+    expect(history.runs.map(run => run.snapshot.execution!.coordinator.path)).toEqual([await realpath(projectB), await realpath(projectA)]);
+  });
+
+  it("refuses a queued project run when the coordinator reconnects with the old v3 workspace-blind parser", async () => {
+    await channel!.disconnect(); channel = undefined;
+    await until(async () => (await hub.store.bots("owner")).find(bot => bot.id === "alpha")?.online === 0);
+    const bus = await hub.agentBuses.create("owner", { requestId: "old-workspace", config: {
+      name: "Queued project", mode: "ask", coordinator: { botId: "alpha" }, members: [{ botId: "beta" }], executionWorkspace: { mode: "project", path: root },
+    } });
+    await hub.agentBuses.start("owner", bus.id, { requestId: "old-workspace-run", revision: bus.revision, text: "must not execute" });
+    const old = new WebSocket(hub.instanceUrl.replace("http", "ws") + "/instance"), frames: any[] = [];
+    old.on("message", data => frames.push(JSON.parse(data.toString())));
+    try {
+      await once(old, "open");
+      old.send(JSON.stringify({ v: 1, type: "instance.hello", botId: "alpha", secret: secrets.get("alpha"), engine: "codex", model: "test", effort: "high", capabilities: ["agent-bus.runs.v3"] }));
+      await until(async () => !agentBusIsActive((await detail(bus.id)).runs[0]?.status));
+      expect((await detail(bus.id)).runs[0]?.error).toBe("agent_bus_workspace_update_required");
+      expect(frames.filter(frame => frame.type === "instance.message")).toEqual([]);
+      expect(calls.size).toBe(0);
+      expect(old.readyState).toBe(WebSocket.OPEN);
+    } finally { old.close(); await once(old, "close"); }
+  });
 
   it("rejects a v2 worker before it receives any v3 task or loops on a strict frame parser", async () => {
     await channel!.disconnect(); channel = undefined;
@@ -513,6 +568,24 @@ describe("Agent Bus runs through the real Gateway and local Bus", () => {
     expect(await transcript(bus.coordinator.conversationId)).toContain("outside the allowed directories");
     expect(calls.get("beta")).toHaveLength(1);
     expect(JSON.parse(await readFile(path.join(dir("alpha"), "config.json"), "utf8")).approvalMode).toBe("normal");
+  });
+
+  it("delivers a selected project's artifact under normal permissions without changing Bot defaults", async () => {
+    const project = path.join(root, "deliverable project"), file = path.join(project, "result.txt");
+    await mkdir(project); await writeFile(file, "project artifact");
+    const configFile = path.join(dir("alpha"), "config.json"), config = JSON.parse(await readFile(configFile, "utf8"));
+    config.approvalMode = "normal"; await writeFile(configFile, JSON.stringify(config));
+    engines.set("beta", async turn => {
+      expect(turn.workspaceOverride).toBe(project);
+      return { text: "Done. [send-file:" + file + "]" };
+    });
+    const bus = await hub.agentBuses.create("owner", { requestId: "project-artifact", config: {
+      name: "Project artifact", mode: "chain", coordinator: { botId: "alpha" }, members: [{ botId: "beta" }], executionWorkspace: { mode: "project", path: project },
+    } });
+    await hub.agentBuses.start("owner", bus.id, { requestId: "project-artifact-run", revision: bus.revision, text: "Deliver project file" });
+    expect((await finished(bus.id)).status).toBe("completed");
+    expect((await messages(bus.coordinator.conversationId)).flatMap(message => message.blocks.filter(block => block.type === "file"))).toHaveLength(1);
+    expect(JSON.parse(await readFile(configFile, "utf8"))).toEqual(config);
   });
 
   it("chain: a coordinator Bot research slot runs before a different Bot valuation slot", async () => {

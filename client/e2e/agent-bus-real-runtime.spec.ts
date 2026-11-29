@@ -1,7 +1,7 @@
 import { preparePairing } from "./fixtures/pairing-invite.js";
 import { test, expect, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { HubServer } from "../../src/hub/server.js";
@@ -15,6 +15,52 @@ import { waitForClientOnline } from "./fixtures/mobile.js";
 // Real production UI -> Hub API -> queue -> Gateway -> local Bus HTTP ->
 // durable stage records. Only the model is scripted; no Bus API route mocks.
 test.use({ serviceWorkers: "block" });
+
+test("project workspaces: reuse a team, freeze directories and write into two real projects", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  const f = await setup(page);
+  try {
+    const a = path.join(f.root, "项目 A"), b = path.join(f.root, "project B");
+    await mkdir(a); await mkdir(b);
+    await f.hub.savedWorkspaces.add("owner", { path: a, name: "项目 A" });
+    await f.hub.savedWorkspaces.add("owner", { path: b, name: "项目 B" });
+    await page.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await page.getByRole("button", { name: "打开 Agent Bus", exact: true }).click();
+    const editor = panel(page);
+    await editor.getByLabel("Bus 名称", { exact: true }).fill("可复用开发小组");
+    await editor.getByLabel("发起者 Bot", { exact: true }).selectOption("alpha");
+    await editor.locator('.agent-bus-slot[data-slot-index="0"] select[data-focus="bot"]').selectOption("beta");
+    await expect(editor.getByLabel("小组默认工作区", { exact: true }).locator("option").filter({ hasText: "项目 A" })).toHaveCount(1);
+    await editor.getByLabel("小组默认工作区", { exact: true }).selectOption(a);
+    await editor.getByRole("button", { name: "创建 Bus", exact: true }).click();
+    await expect(editor.getByRole("tab", { name: "运行", exact: true })).toHaveAttribute("aria-selected", "true");
+    const [bus] = await f.hub.agentBuses.list("owner");
+    const run = async (target: string, text: string) => {
+      await editor.getByLabel("Bus 共同目标", { exact: true }).fill(text);
+      await editor.getByRole("button", { name: "启动协作", exact: true }).click();
+      await expect.poll(async () => {
+        const latest = (await f.hub.agentBuses.detail("owner", bus!.id)).runs[0];
+        return latest?.text === text ? latest.status : "waiting-for-new-run";
+      }, { timeout: 20000 }).toBe("completed");
+      await expect(editor.locator(".agent-bus-execution-paths code").first()).toHaveText(await realpath(target));
+      await expect(editor.locator(".agent-bus-run-state")).toHaveText("已完成");
+      await expect(editor.getByLabel("本次项目工作区", { exact: true })).toHaveValue("inherit");
+      expect(await readFile(path.join(target, "beta-result.txt"), "utf8")).toContain(text);
+      await expect(editor.getByLabel("Bus 共同目标", { exact: true })).toHaveValue("");
+    };
+    await run(a, "WRITE_PROJECT FIRST");
+    await editor.getByLabel("本次项目工作区", { exact: true }).selectOption(b);
+    await run(b, "WRITE_PROJECT SECOND");
+    expect(await readFile(path.join(a, "beta-result.txt"), "utf8")).toContain("FIRST");
+    expect(f.calls.map(call => call.turn.workspaceOverride)).toEqual([await realpath(a), await realpath(b)]);
+    expect(new Set(f.calls.map(call => call.turn.sessionIdOverride)).size).toBe(2);
+    const detail = await f.hub.agentBuses.detail("owner", bus!.id);
+    expect(detail.workspace.executionWorkspace).toEqual({ mode: "project", path: a });
+    expect(detail.runs).toHaveLength(2);
+    await editor.screenshot({ path: info.outputPath("project-workspaces.png") });
+    expect(f.errors).toEqual([]);
+  } finally { await f.close(); }
+});
 const panel = (page: Page) => page.getByRole("complementary", { name: "Agent Bus 设置与运行", exact: true });
 type Turn = Parameters<CoreBridgeLike["handleAuthorizedMessage"]>[0];
 async function setup(page: Page) {
@@ -38,11 +84,12 @@ async function setup(page: Page) {
   for (const id of ids) {
     const secret = randomBytes(32).toString("base64url"), dir = path.join(root, "bots", id);
     await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, "config.json"), JSON.stringify({ engine: "codex", locale: "zh", approvalMode: "bypass", bus: { peers: ids.filter(peer => peer !== id), secret: randomBytes(32).toString("hex") } }));
+    await writeFile(path.join(dir, "config.json"), JSON.stringify({ engine: "codex", locale: "zh", approvalMode: "bypass", workspacePath: root, bus: { peers: ids.filter(peer => peer !== id), secret: randomBytes(32).toString("hex") } }));
     await hub.store.db.run("INSERT INTO bots(id,name,secret_hash) VALUES(?,?,?)", [id, id === "alpha" ? "研究助手" : "复核助手", hashSecret(secret)]);
     await hub.store.db.run("INSERT INTO managed_bots VALUES(?,?,?,?)", [id, "owner", id, "{}"]);
     const bridge: CoreBridgeLike = { handleAuthorizedMessage: async (turn: Turn) => {
       calls.push({ id, turn });
+      if (turn.text.includes("WRITE_PROJECT")) await writeFile(path.join(turn.workspaceOverride!, id + "-result.txt"), turn.text);
       if (turn.text.includes("WAIT_FOR_STOP")) await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, 60_000);
         const stop = () => { clearTimeout(timer); reject(new Error("fixture_cancelled")); };
@@ -52,7 +99,7 @@ async function setup(page: Page) {
       if (turn.text.includes("DELIVERY_FAIL")) return { text: `工作已完成，但附件不存在。[send-file:${path.join(root, "absent.txt")}]` };
       return { text: `${id} 完成 ${calls.length}`, usage: { inputTokens: 1, outputTokens: 1 } };
     } };
-    listeners.push((await startGatewayBus(dir, id, bridge))!);
+    listeners.push((await startGatewayBus(dir, id, bridge, request => hub.agentBuses.resolveMemberWorkspace(id, request)))!);
     channels.push(await attachGateway({ stateDir: dir, botId: id, secret, engine: "codex", url: hub.instanceUrl.replace("http", "ws") + "/instance", runtime: createCoreServiceRuntime(), bridge }));
   }
   await page.goto(hub.url);
@@ -62,7 +109,7 @@ async function setup(page: Page) {
   await hub.auth.approve(await page.getByLabel("配对码", { exact: true }).innerText(), "local-owner");
   await page.getByLabel("配对码", { exact: true }).waitFor({ state: "hidden" });
   await waitForClientOnline(page);
-  return { hub, calls, errors, close: async () => { await page.close(); for (const channel of channels) await channel.disconnect(); for (const listener of listeners) await listener.stop(); await hub.close(); await rm(root, { recursive: true, force: true }); } };
+  return { root, hub, calls, errors, close: async () => { await page.close(); for (const channel of channels) await channel.disconnect(); for (const listener of listeners) await listener.stop(); await hub.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
 test("real runtime: create, reopen, chain repeated Bots, fail, stop and return to ADHD", async ({ page }, info) => {

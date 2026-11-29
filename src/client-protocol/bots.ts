@@ -31,9 +31,13 @@ export const botNameSchema = z.object({ name: z.string() }).strict();
 export const renameBotSchema = z.object({ name: z.string().trim().min(1).max(100) }).extend({ expectedName: z.string() }).strict();
 export type RenameBotInput = z.infer<typeof renameBotSchema>;
 export type BotCatalog = {
+  /** Executable discovery continues in the background; clients may reread availability. */
+  discoveryPending?: boolean;
   engines: {
     id: CreateBotInput["engine"];
     available: boolean;
+    /** Availability-only entry: read this engine's models before creating a Bot. */
+    modelsPending?: boolean;
     models: { id: string; label?: string; provider?: string; modelId?: string; efforts: string[] }[];
     defaultModel: string;
     defaultEffort: string;

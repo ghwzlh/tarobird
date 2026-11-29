@@ -56,8 +56,8 @@ export function busSlotKey(member: object): string {
 /** Compare drafts in their saved form: trimmed instructions, blanks omitted. */
 export function busComparableConfig(config: AgentBusConfig): string {
   const member = ({ botId, conversationId, instruction }: AgentBusConfig["coordinator"]) => ({ botId, ...(conversationId ? { conversationId } : {}), ...(instruction && hasVisibleAgentBusText(instruction) ? { instruction: instruction.trim() } : {}) });
-  const { name, mode, coordinator, members, maxResearchQuestions, maxRevisionRounds } = config;
-  return JSON.stringify({ name: name.trim(), mode, coordinator: member(coordinator), members: members.map(member), maxResearchQuestions, maxRevisionRounds });
+  const { name, mode, coordinator, members, maxResearchQuestions, maxRevisionRounds, executionWorkspace } = config;
+  return JSON.stringify({ name: name.trim(), mode, coordinator: member(coordinator), members: members.map(member), maxResearchQuestions, maxRevisionRounds, ...(executionWorkspace ? { executionWorkspace } : {}) });
 }
 
 /** A conflicting PUT is confirmed only by its exact resolved configuration.
@@ -89,8 +89,8 @@ export function busRecoverCreatedConfig(original: AgentBusConfig, current: Agent
   const before = initial.data;
   const resolved = { ...before, coordinator: resolve(before.coordinator, current.coordinator), members: before.members.map((member, index) => resolve(member, current.members[index])) };
   if (!busDraftSaved(resolved, current) && !(attemptedUpdate && busDraftSaved(attemptedUpdate, current))) return;
-  const { mode, coordinator, members, maxResearchQuestions, maxRevisionRounds } = current;
-  const result = agentBusConfigSchema.safeParse({ name: desired.data.name, mode, coordinator, members, maxResearchQuestions, maxRevisionRounds });
+  const { mode, coordinator, members, maxResearchQuestions, maxRevisionRounds, executionWorkspace } = current;
+  const result = agentBusConfigSchema.safeParse({ name: desired.data.name, mode, coordinator, members, maxResearchQuestions, maxRevisionRounds, ...(executionWorkspace ? { executionWorkspace } : {}) });
   return result.success ? result.data : undefined;
 }
 
@@ -138,6 +138,9 @@ export function busMemberStatus(workspace: AgentBusWorkspace, run: AgentBusRun |
 }
 export function busErrorText(error: unknown, fallback = t("操作尚未确认。内容已保留，请检查连接后重试。")): string {
   const code = error instanceof Error ? error.message : "";
+  if (/agent_bus_workspace_update_required/.test(code)) return t("成员服务尚不支持项目工作区，请更新主机服务后重试。");
+  if (/agent_bus_workspace_unavailable|agent_bus_workspace_changed/.test(code)) return t("项目目录不存在、不可访问或已变化，请重新选择主机上的文件夹。");
+  if (/agent_bus_workspace_forbidden/.test(code)) return t("无法确认本次协作的项目授权，请检查运行状态。");
   if (code === "agent_bus_create_review_required") return t("原 Bus 已找到。当前草稿已保留，请重新载入已创建的 Bus 后核对。");
   if (/collaboration_disabled_peers_requires_review/.test(code)) return t("停用的协作配置还包含未选中的 Bot，请先在协作设置中确认成员，再启用这组协作。");
   if (/collaboration_disabled_wildcard_requires_review/.test(code)) return t("已有全部 Bot 授权处于停用状态，请先在协作设置中改为具体成员，再启用这组协作。");
@@ -179,6 +182,7 @@ export function busReadErrorText(error: unknown): string {
 
 /** Run failures are terminal evidence, not an instruction to retry a mutation. */
 export function busRunErrorText(error: string): string {
+  if (/agent_bus_workspace_/.test(error)) return busErrorText(new Error(error));
   if (error === "agent_bus_wait_abandoned") return t("已结束等待，未重发任务。原任务可能仍在主机上执行，请确认成员对话后再启动新协作。");
   if (error === "agent_bus_output_not_delivered") return t("结果未完整交付，请查看发起者对话中的失败原因。已发送的附件不会自动重发。");
   if (/worker_update_required/.test(error)) return t("发起者的主机服务版本过旧，请更新后再启动协作。");

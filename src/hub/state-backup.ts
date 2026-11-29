@@ -10,6 +10,7 @@ import { withFileMutex } from "../state/file-mutex.js";
 import { ConfigFileSchema } from "../state/config-file-schema.js";
 import { SessionStateSchema } from "../state/session-state-schema.js";
 import { idSchema } from "../client-protocol/index.js";
+import { agentBusExecutionSchema, agentBusWorkspaceChoiceSchema } from "../client-protocol/agent-bus.js";
 import { hashSecret } from "./auth.js";
 import { HubDatabase } from "./database.js";
 import { hubConfigSchema } from "./config.js";
@@ -37,6 +38,7 @@ export const hubBackupSchema = z.object({
 export type HubStateBackup = z.infer<typeof hubBackupSchema>;
 type Entry = HubStateBackup["entries"][number];
 type ManagedBot = { bot_id: string; secret_hash: string };
+const busProjectPathsSchema = z.object({ executionWorkspace: agentBusWorkspaceChoiceSchema.optional(), execution: agentBusExecutionSchema.optional() });
 
 function inside(parent: string, child: string): boolean { const rel = path.relative(parent, child); return rel === "" || !rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel); }
 async function exists(file: string): Promise<boolean> { return lstat(file).then(() => true, (e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return false; throw e; }); }
@@ -122,7 +124,7 @@ async function inspectState(directory: string): Promise<{ bots: ManagedBot[]; un
     else if (value && typeof value === "object") Object.values(value).forEach(collectPaths);
   };
   try {
-    if (!["8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28"].includes((await db.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'"))?.value ?? "")) throw new Error("unsupported_hub_schema_version");
+    if (!["8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"].includes((await db.get<{ value: string }>("SELECT value FROM meta WHERE key='schema_version'"))?.value ?? "")) throw new Error("unsupported_hub_schema_version");
     if ((await db.get<{ quick_check: string }>("PRAGMA quick_check"))?.quick_check !== "ok" || (await db.all("PRAGMA foreign_key_check")).length) throw new Error("hub_backup_database_invalid");
     await readSmallJson(path.join(directory, "identity.json"));
     await requireExistingHostState(directory);
@@ -148,6 +150,17 @@ async function inspectState(directory: string): Promise<{ bots: ManagedBot[]; un
       }
       if (settings.relay) for (const file of Object.values(settings.relay.tls)) configuredPath(file);
       for (const relay of settings.relays ?? []) for (const file of Object.values(relay.tls)) configuredPath(file);
+    }
+    // Projects selected per Bus/run live outside Bot config and remain external
+    // dependencies of a Host backup. Older snapshots may predate Agent Bus.
+    for (const [table, column] of [["agent_buses", "config_json"], ["agent_bus_runs", "snapshot_json"]] as const) {
+      if (await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [table])) {
+        for (const row of await db.all<{ config: string }>("SELECT " + column + " AS config FROM " + table)) {
+          const project = busProjectPathsSchema.parse(JSON.parse(row.config));
+          if (project.executionWorkspace?.mode === "project") configuredPath(project.executionWorkspace.path);
+          if (project.execution) for (const workspace of [project.execution.coordinator, ...project.execution.members]) configuredPath(workspace.path);
+        }
+      }
     }
     const unmanagedBots = (await db.all<{ id: string }>("SELECT id FROM bots WHERE id NOT IN (SELECT bot_id FROM managed_bots)")).map((b) => idSchema.parse(b.id));
     // Relative config paths depend on the service's working directory; report

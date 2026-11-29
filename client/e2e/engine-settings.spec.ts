@@ -9,8 +9,8 @@ import { openWorkspacePage, waitForClientOnline } from "./fixtures/mobile.js";
 test.use({ serviceWorkers: "block" });
 async function fixture(page: Page, openSettings = true) {
   const root = await mkdtemp(path.join(os.tmpdir(), "engine-path-ui-"));
-  const executable = path.join(root, "Example CLI"); await writeFile(executable, "fixture; never run"); await chmod(executable, 0o700);
-  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist"), managedBots: { entrypoint: path.resolve("../dist/src/index.js"), env: { HOME: root, PATH: root, TAROBOT_MODEL_DISCOVERY: "0" } } });
+  const executable = path.join(root, process.platform === "win32" ? "Example CLI.exe" : "Example CLI"); await writeFile(executable, "fixture; never run"); await chmod(executable, 0o700);
+  const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist"), managedBots: { entrypoint: path.resolve("../dist/src/index.js"), env: { HOME: root, USERPROFILE: root, PATH: root, TAROBOT_MODEL_DISCOVERY: "0" } } });
   try {
     await hub.profile.update({ name: "Example host", revision: (await hub.profile.read()).revision });
     await page.goto(hub.url); await preparePairing(page, hub); await page.getByRole("button", { name: "配对此设备", exact: true }).click();
@@ -136,6 +136,7 @@ test("refreshing paths keeps the selected engine and model in a new Bot", async 
     const engine = page.getByRole("combobox", { name: "引擎", exact: true });
     await engine.selectOption("claude");
     const model = page.getByRole("combobox", { name: "模型", exact: true });
+    await expect(model).toBeEnabled();
     const alternatives = await model.locator("option").evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
     await model.selectOption(alternatives.find(value => value !== "" && value !== "default") ?? alternatives[0]);
     const chosenModel = await model.inputValue();
@@ -304,7 +305,7 @@ test("re-detecting a newly installed CLI inside a new Bot refreshes its engine l
     const row = f.panel.getByRole("region", { name: "Codex", exact: true });
     await expect(row).toContainText("未检测到 CLI");
     // The owner installs the CLI on the host while this dialog stays open.
-    const cli = path.join(f.root, "codex"); await writeFile(cli, "fixture; never run"); await chmod(cli, 0o700);
+    const cli = path.join(f.root, process.platform === "win32" ? "codex.exe" : "codex"); await writeFile(cli, "fixture; never run"); await chmod(cli, 0o700);
     await f.panel.getByRole("button", { name: "重新检测", exact: true }).click();
     await expect(row).toContainText("已检测到 CLI");
     await expect(engine.locator("option[value=codex]")).toHaveJSProperty("disabled", false);
@@ -321,12 +322,13 @@ test("an engine detected on opening the path section keeps the engine and model 
     await openNewBot(page);
     await page.getByLabel("Bot 名称", { exact: true }).fill("Example Bot");
     const engine = page.getByRole("combobox", { name: "引擎", exact: true }), model = page.getByRole("combobox", { name: "模型", exact: true });
-    await expect(engine).toHaveValue("codex"); await expect(engine.locator("option[value=kimi]")).toHaveJSProperty("disabled", true);
+    await expect(engine).toHaveValue("codex"); await expect(engine.locator("option[value=kimi]")).toHaveCount(0);
+    await expect(model).toBeEnabled();
     const initial = await model.inputValue();
     const alternatives = await model.locator("option").evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
     await model.selectOption(alternatives.find(value => value !== "" && value !== initial) ?? alternatives[0]);
     const chosen = await model.inputValue(); expect(chosen).not.toBe(initial);
-    const cli = path.join(f.root, "kimi"); await writeFile(cli, "fixture; never run"); await chmod(cli, 0o700);
+    const cli = path.join(f.root, process.platform === "win32" ? "kimi.exe" : "kimi"); await writeFile(cli, "fixture; never run"); await chmod(cli, 0o700);
     // Opening the section reads the host; no path is edited or saved.
     await page.getByText("找不到引擎？检查 CLI 路径", { exact: true }).click();
     await expect(f.panel.getByRole("region", { name: "Kimi", exact: true })).toContainText("已检测到 CLI");
@@ -366,7 +368,7 @@ test("a path saved after a failed first engine read still applies the engine def
     await f.hub.engineSettings.update({ engine: "codex", path: f.executable, requestId: "seed", revision: "default" }, apply => apply());
     const engine = page.getByRole("combobox", { name: "引擎", exact: true }), model = page.getByRole("combobox", { name: "模型", exact: true }), effort = page.getByRole("combobox", { name: "推理强度（effort）", exact: true });
     await openNewBot(page);
-    await expect(engine).toHaveValue("codex"); await expect(model.locator("option")).not.toHaveCount(0);
+    await expect(engine).toHaveValue("codex"); await expect(model).toBeEnabled();
     const defaults = { model: await model.inputValue(), effort: await effort.inputValue() };
     await page.keyboard.press("Escape"); await expect(engine).toHaveCount(0);
     let fail = true;
@@ -395,7 +397,7 @@ test("a detection during an uncertain creation does not reload the engine list u
     await page.getByRole("button", { name: "创建 Bot", exact: true }).click();
     const retry = page.getByRole("button", { name: "重试创建", exact: true }); await expect(retry).toBeEnabled();
     const before = catalogReads;
-    const cli = path.join(f.root, "kimi"); await writeFile(cli, "fixture; never run"); await chmod(cli, 0o700);
+    const cli = path.join(f.root, process.platform === "win32" ? "kimi.exe" : "kimi"); await writeFile(cli, "fixture; never run"); await chmod(cli, 0o700);
     await page.getByText("找不到引擎？检查 CLI 路径", { exact: true }).click();
     await expect(f.panel.getByRole("region", { name: "Kimi", exact: true })).toContainText("已检测到 CLI");
     await page.waitForTimeout(500);

@@ -449,14 +449,14 @@ export async function handleCoreDelegationCommand(
   if (agentBusRun?.signal.aborted) abortController.abort();
   else agentBusRun?.signal.addEventListener("abort", () => abortController.abort(), { once: true });
   const context: DelegationCommandContext = {
-    ...createCoreBusReplyContext(input, normalized, resolveInstanceWorkspacePath(cfg)),
+    ...createCoreBusReplyContext(input, normalized, input.runtime.busRuntime?.agentBusRun?.workspaceOverride ?? resolveInstanceWorkspacePath(cfg)),
     channel: isGatewayChannel(input.channel) ? "gateway" : "lark",
     instanceName: input.instanceName ?? (isGatewayChannel(input.channel) ? "default" : "lark"),
     abortSignal: abortController.signal,
     onEngineEvent: createCoreBusEngineEventHandler(input, normalized, {
       locale,
       source: "delegation",
-      workspaceOverride: resolveInstanceWorkspacePath(cfg),
+      workspaceOverride: input.runtime.busRuntime?.agentBusRun?.workspaceOverride ?? resolveInstanceWorkspacePath(cfg),
     }),
   };
   const bridge: DelegationCommandBridge = {
@@ -525,7 +525,7 @@ export async function handleCoreCrewWorkflow(
   const cfg = await loadInstanceConfig(input.stateDir);
   const locale = await resolveCoreLocale(input.stateDir);
   const context: CrewWorkflowContext = {
-    ...createCoreBusReplyContext(input, normalized, resolveInstanceWorkspacePath(cfg)),
+    ...createCoreBusReplyContext(input, normalized, input.runtime.busRuntime?.agentBusRun?.workspaceOverride ?? resolveInstanceWorkspacePath(cfg)),
     channel: isGatewayChannel(input.channel) ? "gateway" : "lark",
     instanceName: input.instanceName ?? (isGatewayChannel(input.channel) ? "default" : "lark"),
     abortSignal: input.abortSignal,
@@ -558,7 +558,7 @@ export async function handleCoreCrewWorkflow(
       locale,
       source: "crew",
       signal: input.abortSignal,
-      workspaceOverride: resolveInstanceWorkspacePath(cfg),
+      workspaceOverride: input.runtime.busRuntime?.agentBusRun?.workspaceOverride ?? resolveInstanceWorkspacePath(cfg),
     }),
   };
 

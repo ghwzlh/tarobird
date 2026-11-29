@@ -30,7 +30,7 @@
   "tarobotHostUpdate": {
     "format": 1,
     "minHubSchema": 1,
-    "maxHubSchema": 28
+    "maxHubSchema": 29
   },
   "engines": {
     "node": ">=22.12.0"

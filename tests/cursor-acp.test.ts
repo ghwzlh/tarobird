@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,6 +21,20 @@ function adapter(extra: Partial<ConstructorParameters<typeof CursorAcpAdapter>[0
 }
 const input = (text: string, extra: Partial<CodexUserMessageInput> = {}): CodexUserMessageInput => ({ text, files: [], ...extra });
 const requests = async () => (await readFile(path.join(root, "requests.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+
+it("uses each Agent Bus project override for native process cwd and new ACP sessions", async () => {
+  const a = adapter(), sessions: string[] = [];
+  for (const name of ["项目 A", "project B"]) {
+    const project = path.join(root, name); await mkdir(project);
+    const result = await a.sendUserMessage("tarobot-bus-" + (await import("node:crypto")).randomUUID(), input("project task", { workspaceOverride: project }));
+    sessions.push(result.sessionId!);
+    const records = (await readFile(path.join(project, "requests.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(records.find(record => record.method === "session/new").params.cwd).toBe(await realpath(project));
+    expect(records.some(record => record.method === "session/load")).toBe(false);
+  }
+  expect(new Set(sessions).size).toBe(2);
+  await expect(readFile(path.join(root, "requests.jsonl"))).rejects.toMatchObject({ code: "ENOENT" });
+});
 
 it("authenticates, streams text/tools, and restores durable sessions after adapter restart without replaying history", async () => {
   const a = adapter(), initial = await a.createSession(), events: EngineStreamEvent[] = [];

@@ -2,6 +2,21 @@ import { z } from "zod";
 import { idSchema } from "./index.js";
 
 export const AGENT_BUS_CAPABILITY = "agent-bus.workspaces.v1";
+export const AGENT_BUS_WORKSPACE_CAPABILITY = "agent-bus.execution-workspace.v1";
+export const agentBusWorkspaceChoiceSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("bot-defaults") }).strict(),
+  z.object({ mode: z.literal("project"), path: z.string().trim().min(1).max(4096) }).strict(),
+]);
+export const agentBusResolvedWorkspaceSchema = z.object({ path: z.string().min(1).max(4096), projectId: z.string().length(64) }).strict();
+export type AgentBusResolvedWorkspace = z.infer<typeof agentBusResolvedWorkspaceSchema>;
+export const agentBusExecutionSchema = z.object({
+  hostId: z.string().min(1).max(256), coordinator: agentBusResolvedWorkspaceSchema,
+  members: z.array(agentBusResolvedWorkspaceSchema).min(1).max(11),
+}).strict();
+export const agentBusWorkspaceRequestSchema = z.object({ runId: idSchema, messageId: idSchema,
+  coordinatorId: idSchema, memberIndex: z.number().int().min(0).max(10),
+}).strict();
+export type AgentBusWorkspaceRequest = z.infer<typeof agentBusWorkspaceRequestSchema>;
 export const agentBusModeSchema = z.enum(["ask", "fan", "chain", "verify", "crew"]);
 export type AgentBusMode = z.infer<typeof agentBusModeSchema>;
 export const AGENT_BUS_INSTRUCTION_CHARS = 8_000;
@@ -14,6 +29,7 @@ export const agentBusConfigSchema = z.object({
   coordinator: agentBusMemberSchema, members: z.array(agentBusMemberSchema).min(1).max(11),
   maxResearchQuestions: z.number().int().min(1).max(10).default(5),
   maxRevisionRounds: z.number().int().min(0).max(3).default(1),
+  executionWorkspace: agentBusWorkspaceChoiceSchema.optional(),
 }).strict().superRefine((config, ctx) => {
   if ((config.mode === "ask" || config.mode === "chain") && config.coordinator.instruction)
     ctx.addIssue({ code: "custom", message: "agent_bus_coordinator_not_a_step", path: ["coordinator", "instruction"] });
@@ -37,14 +53,14 @@ export type AgentBusRunStatus = "queued" | "running" | "stopping" | "completed" 
 export type AgentBusStageStatus = "running" | "completed" | "failed" | "cancelled";
 export type AgentBusStage = {
   id: string; botId: string; conversationId: string; status: AgentBusStageStatus;
-  messageId?: string; startedAt: number; finishedAt?: number; error?: string;
+  messageId?: string; startedAt: number; finishedAt?: number; error?: string; executionWorkspace?: AgentBusResolvedWorkspace;
 };
 export type AgentBusRunSummary = {
   id: string; workspaceId: string; messageId: string; status: AgentBusRunStatus;
   createdAt: number; startedAt?: number; finishedAt?: number; error?: string; canAbandon?: boolean;
 };
 /** The resolved configuration a run executes with; later edits never change it. */
-export type AgentBusSnapshot = Omit<AgentBusConfig, "coordinator" | "members"> & { coordinator: AgentBusMember; members: AgentBusMember[] };
+export type AgentBusSnapshot = Omit<AgentBusConfig, "coordinator" | "members"> & { coordinator: AgentBusMember; members: AgentBusMember[]; execution?: z.infer<typeof agentBusExecutionSchema> };
 export type AgentBusRun = AgentBusRunSummary & { text: string; snapshot: AgentBusSnapshot; stages: AgentBusStage[] };
 export type AgentBusWorkspace = Omit<AgentBusConfig, "coordinator" | "members"> & {
   id: string; revision: string; coordinator: AgentBusMember; members: AgentBusMember[];
@@ -53,7 +69,7 @@ export type AgentBusWorkspace = Omit<AgentBusConfig, "coordinator" | "members"> 
 export type AgentBusDetail = { workspace: AgentBusWorkspace; runs: AgentBusRun[] };
 export const agentBusCreateSchema = z.object({ requestId: idSchema, config: agentBusWritableConfigSchema }).strict();
 export const agentBusUpdateSchema = z.object({ revision: idSchema, config: agentBusWritableConfigSchema }).strict();
-export const agentBusStartSchema = z.object({ requestId: idSchema, revision: idSchema, text: z.string().trim().min(1).max(48_000).refine(hasVisibleAgentBusText, "agent_bus_empty_goal") }).strict();
+export const agentBusStartSchema = z.object({ requestId: idSchema, revision: idSchema, text: z.string().trim().min(1).max(48_000).refine(hasVisibleAgentBusText, "agent_bus_empty_goal"), executionWorkspace: agentBusWorkspaceChoiceSchema.optional() }).strict();
 export const agentBusDeleteSchema = z.object({ revision: idSchema }).strict();
 export const agentBusStopSchema = z.object({ requestId: idSchema, abandon: z.boolean().optional() }).strict();
 export const agentBusIsActive = (status?: AgentBusRunStatus) => status === "queued" || status === "running" || status === "stopping";
@@ -87,7 +103,10 @@ export const agentBusDispatchSchema = z.object({
   coordinatorInstruction: agentBusInstructionSchema.optional(),
   maxResearchQuestions: z.number().int().min(1).max(10), maxRevisionRounds: z.number().int().min(0).max(3),
   stopRequested: z.boolean().optional(),
+  execution: agentBusExecutionSchema.optional(),
 }).strict().superRefine((value, ctx) => {
+  if (value.execution && (!value.conversations || value.execution.members.length !== value.members.length))
+    ctx.addIssue({ code: "custom", message: "agent_bus_invalid_workspaces" });
   if (value.instructions && (!value.conversations || value.instructions.length !== value.members.length)
     || value.coordinatorInstruction && (!value.coordinatorConversationId || value.mode === "ask" || value.mode === "chain"))
     ctx.addIssue({ code: "custom", message: "agent_bus_invalid_instructions" });

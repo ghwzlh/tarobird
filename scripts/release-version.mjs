@@ -21,7 +21,8 @@ export function nextVersion(current, kind) {
 export function versionFiles(directory, manifest, readFile) {
   validateVersion(manifest);
   const files = new Map();
-  const read = readFile ?? (file => readFileSync(path.join(directory, file), 'utf8'));
+  const readSource = readFile ?? (file => readFileSync(path.join(directory, file), 'utf8'));
+  const read = file => readSource(file).replace(/\r\n/g, '\n');
   for (const file of ['package.json', 'package-lock.json', 'client/package.json', 'client/package-lock.json', 'client/src-tauri/tauri.conf.json']) {
     const value = JSON.parse(read(file)); value.version = manifest.version;
     if (value.packages?.['']) value.packages[''].version = manifest.version;
@@ -45,7 +46,7 @@ export function syncVersions(directory, write = false) {
   const value = validateVersion(JSON.parse(readFileSync(path.join(directory, 'release-version.json'), 'utf8')));
   const mismatches = [];
   for (const [file, expected] of versionFiles(directory, value)) {
-    if (readFileSync(path.join(directory, file), 'utf8') !== expected) {
+    if (readFileSync(path.join(directory, file), 'utf8').replace(/\r\n/g, '\n') !== expected) {
       mismatches.push(file); if (write) writeFileSync(path.join(directory, file), expected);
     }
   }

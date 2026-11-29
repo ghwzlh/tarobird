@@ -16,6 +16,7 @@ import { HubStore } from "../src/hub/store.js";
 import { HubDatabase } from "../src/hub/database.js";
 import { HubAttachments } from "../src/hub/attachments.js";
 import { HubServer } from "../src/hub/server.js";
+import { HubAgentBuses } from "../src/hub/agent-bus.js";
 import { runHubCli } from "../src/hub/cli.js";
 import { acquireInstanceLock } from "../src/state/instance-lock.js";
 import { GatewayReceipts } from "../src/gateway/receipts.js";
@@ -34,6 +35,32 @@ it("excludes machine service registration and CLI credentials without dropping s
   expect(names).toContain(`bots/${botId}/workspace/host-service.json`);
 });
 const botId = "client_test_backup", bytes = Buffer.from("保留附件内容"), deviceKeys = generateKeyPairSync("ed25519");
+it("backs up schema 29 Bus configurations and frozen projects while reporting external project files", async () => {
+  const project = path.join(root, "project-current"), previous = path.join(root, "project-previous");
+  await mkdir(project); await mkdir(previous);
+  await writeFile(path.join(project, "external.txt"), "Project files are not Host state");
+  const store = await HubStore.open(source);
+  const hooks = { workerCapable: () => true, workspaceCapable: () => true, stop: async () => null, conversationsCreated: () => {} };
+  const buses = new HubAgentBuses(store, hooks);
+  let saved: unknown, snapshot: unknown;
+  try {
+    const config = { name: "Project team", mode: "ask", coordinator: { botId }, members: [{ botId, instruction: path.join(root, "instruction-is-not-a-project") }],
+      maxResearchQuestions: 5, maxRevisionRounds: 1, executionWorkspace: { mode: "project", path: project } };
+    const bus = await buses.create("owner", { requestId: "backup-project-team", config });
+    const run = await buses.start("owner", bus.id, { requestId: "backup-project-run", revision: bus.revision, text: "Inspect", executionWorkspace: { mode: "project", path: previous } });
+    saved = bus.executionWorkspace; snapshot = run.snapshot.execution;
+  } finally { await store.db.close(); }
+  const original = await readFile(path.join(source, "hub.sqlite"));
+  const manifest = await backupHubState(source, bundle);
+  expect(manifest.externalPaths).toEqual([previous, project].sort());
+  expect(await readFile(path.join(source, "hub.sqlite"))).toEqual(original);
+  const backup = await HubDatabase.snapshot(path.join(bundle, "state", "hub.sqlite"));
+  try {
+    expect(JSON.parse((await backup.get<{ config_json: string }>("SELECT config_json FROM agent_buses"))!.config_json).executionWorkspace).toEqual(saved);
+    expect(JSON.parse((await backup.get<{ snapshot_json: string }>("SELECT snapshot_json FROM agent_bus_runs"))!.snapshot_json).execution).toEqual(snapshot);
+  } finally { await backup.close(); }
+  expect(manifest.entries.some(entry => entry.path.endsWith("external.txt"))).toBe(false);
+});
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "hub-backup-")); source = path.join(root, "hub"); bundle = path.join(root, "bundle"); botDir = path.join(source, "bots", botId);
   const store = await HubStore.open(source);
@@ -332,7 +359,7 @@ it("preserves schema-24 assistance receipts, parent session and remaining allowa
     }; } finally { await db.close(); }
   };
   const expected = await readLedger(source), original = await readFile(path.join(source, "hub.sqlite"));
-  expect(expected.schema).toEqual({ value: "28" });
+  expect(expected.schema).toEqual({ value: "29" });
   await backupHubState(source, bundle);
   expect(await readFile(path.join(source, "hub.sqlite"))).toEqual(original);
   await hideSource();
@@ -363,9 +390,9 @@ it("preserves paused inputs and mutation receipts through schema-25 backup and r
 
 it("refuses a newer schema before backup writes and leaves its database bytes unchanged", async () => {
   const store = await HubStore.open(source);
-  await store.db.run("UPDATE meta SET value='29' WHERE key='schema_version'"); await store.db.close();
+  await store.db.run("UPDATE meta SET value='30' WHERE key='schema_version'"); await store.db.close();
   const original = await readFile(path.join(source, "hub.sqlite")), files = (await readdir(source)).sort();
-  await expect(backupHubState(source, bundle)).rejects.toThrow("host_schema_incompatible:29");
+  await expect(backupHubState(source, bundle)).rejects.toThrow("host_schema_incompatible:30");
   expect((await readFile(path.join(source, "hub.sqlite"))).equals(original)).toBe(true);
   expect((await readdir(source)).filter(file => !["hub.sqlite-shm", "hub.sqlite-wal"].includes(file)).sort()).toEqual(files.filter(file => !["hub.sqlite-shm", "hub.sqlite-wal"].includes(file)));
   await expect(lstat(bundle)).rejects.toMatchObject({ code: "ENOENT" });

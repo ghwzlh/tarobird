@@ -1,4 +1,6 @@
 {
+  "正在读取模型…": "Loading models…",
+  "暂时无法读取模型，请重试。": "Models could not be loaded. Please try again.",
   "普通审批 · Cursor": "Manual approvals · Cursor",
   "跳过审批 · Cursor": "Bypass approvals · Cursor",
   "在对话中确认 Cursor 原生工具审批；提问和计划仍需回答。不提供系统沙箱。": "Confirm native Cursor tool requests in the conversation; questions and plans still require an answer. No system sandbox is provided.",
@@ -7320,5 +7322,15 @@
   "上次采样于 {0}（{1}）": "Last sampled at {0} ({1})",
   "旧读数": "Previous reading",
   "右侧面板": "Side panels",
-  "保存或放弃下方的修改后，可以一键开通。": "Save or discard the changes below to turn this on."
+  "保存或放弃下方的修改后，可以一键开通。": "Save or discard the changes below to turn this on.",
+  "小组默认工作区": "Team default workspace",
+  "本次项目工作区": "Project workspace for this run",
+  "本次执行目录": "Execution directories for this run",
+  "使用小组默认工作区": "Use team default workspace",
+  "沿用现有执行方式": "Keep existing execution settings",
+  "各 Bot 默认目录": "Each Bot’s default directory",
+  "目录属于当前主机；仅用于本次协作，不修改 Bot 默认目录。": "Directories are on this Host. Collaboration uses them without changing Bot defaults.",
+  "成员服务尚不支持项目工作区，请更新主机服务后重试。": "A member service does not support project workspaces. Update the Host service and try again.",
+  "项目目录不存在、不可访问或已变化，请重新选择主机上的文件夹。": "The project directory is missing, inaccessible, or changed. Select a folder on the Host again.",
+  "无法确认本次协作的项目授权，请检查运行状态。": "Project authorization for this run could not be verified. Check the run status."
 }

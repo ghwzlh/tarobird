@@ -171,3 +171,10 @@
 .agent-bus-missing-member{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .agent-bus-missing-member>span{flex:1;min-width:180px}
 .agent-bus-missing-member>button{color:var(--accent);white-space:nowrap;font:inherit;text-decoration:underline;text-underline-offset:3px}
+.agent-bus-workspace-picker{display:flex;flex-direction:column;gap:8px;margin:0 0 16px;min-width:0}
+.agent-bus-workspace-picker select{width:100%;min-width:0;text-overflow:ellipsis}
+.agent-bus-workspace-picker>small{color:var(--muted);font-size:10px;line-height:1.6;overflow-wrap:anywhere}
+.agent-bus-workspace-picker>button{align-self:flex-start;padding:4px 0;background:none;border:0;color:var(--accent,var(--blue));font-size:11px}
+.agent-bus-execution-paths{padding:12px;margin:14px 0;background:var(--surface);border:1px solid var(--border);border-radius:8px;font-size:11px}
+.agent-bus-execution-paths p{display:flex;flex-direction:column;gap:4px;margin:9px 0 0;min-width:0}
+.agent-bus-execution-paths code{font-size:10px;color:var(--muted);overflow-wrap:anywhere;white-space:pre-wrap}
