@@ -16,6 +16,7 @@
   <a href="#quick-start"><b>Quick start</b></a> &nbsp;·&nbsp;
   <a href="#connection-options">Connection options</a> &nbsp;·&nbsp;
   <a href="docs/details.md">Details</a> &nbsp;·&nbsp;
+  <a href="#faq">FAQ</a> &nbsp;·&nbsp;
   <a href="docs/README.en.md">Docs</a> &nbsp;·&nbsp;
   <a href="README.zh-CN.md">中文</a>
 </p>
@@ -334,6 +335,78 @@ One Bot can hold many independent conversations that share its persona, model an
 | [Details](docs/details.md) | Features, engines and permissions, private network, cross-host tasks, CLI, prompt queue, isolation and sharing, architecture, where data goes, updating, building from source, project status, naming and compatibility |
 | [Documentation index](docs/README.en.md) | Every design, setup and verification document |
 | [Releases](https://github.com/cloveric/tarobird/releases/latest) | Installers and release notes |
+
+## FAQ
+
+<details>
+<summary><b>What is TaroBird?</b></summary>
+
+TaroBird is an open-source, self-hosted IM for AI agents, a chat-style ADE (agentic development environment). It runs the official CLIs of Codex, Claude Code, Kimi Code, DeepSeek Harness, Antigravity and Pi, plus oh-my-pi (omp), on computers or servers you control, and turns each one into a Bot you chat with from desktop or phone. Bots, conversations and files stay on your own hosts.
+
+</details>
+
+<details>
+<summary><b>Can I use Claude Code from my phone?</b></summary>
+
+Yes. If Claude Code is the only agent you use, Anthropic's own Remote Control is the most direct route. TaroBird is for when you want Claude Code alongside other agents in one app: install TaroBird on the computer, sign in to the official `claude` CLI there and pair your phone. Desktop and phone then share the same conversations, where you can read replies, answer questions and receive files. To pick up an existing Claude Code session, use `/resume`. The Bot keeps running on that computer, so keep it on and online.
+
+</details>
+
+<details>
+<summary><b>Can I use Claude Code and Codex in one app on desktop and phone?</b></summary>
+
+Yes. Install and sign in to both official CLIs on the host; each becomes a Bot in the same app on macOS, Windows, iOS and Android. Chat with them separately, or put them in one group so one writes and the other reviews.
+
+</details>
+
+<details>
+<summary><b>Does it work with Kimi Code, DeepSeek Harness, Antigravity and Pi?</b></summary>
+
+Yes. TaroBird runs the official `kimi`, `dsh`, `agy` and `pi` CLIs, plus oh-my-pi (`omp`), the same way it runs Codex and Claude Code. You install and sign in to each one yourself.
+
+</details>
+
+<details>
+<summary><b>How is TaroBird different from other phone apps for coding agents?</b></summary>
+
+Many of them focus on one agent at a time. TaroBird manages several agents the way a messaging app manages contacts: each official CLI is a Bot, Bots can join one group and discuss, Agent Bus runs visual multi-Bot workflows on desktop, and Bots on different computers can hand work to each other once you allow it. It is self-hosted, and it is a chat-style ADE rather than an editor-based IDE.
+
+</details>
+
+<details>
+<summary><b>Which platforms are supported?</b></summary>
+
+Desktop Apps for macOS (Apple silicon) and Windows (x64). iOS on the App Store (not currently listed in mainland China) and as a public TestFlight beta. Android as an APK from [Releases](https://github.com/cloveric/tarobird/releases/latest). The headless TaroBird CLI runs a host on computers and servers, including Linux, and a paired browser can use the host's [web client](docs/client/web-client.md).
+
+</details>
+
+<details>
+<summary><b>How does my phone reach the computer that runs the Bots?</b></summary>
+
+Scan the QR code with the phone, enter the 8-digit code it shows on the computer and approve. After pairing, the phone connects over your local network, over Tailscale or through a VPS relay you deploy. The relay only forwards connections; your Bots still run on your computer, so keep it on and online, or run a full host on a VPS. [Connection options](#connection-options)
+
+</details>
+
+<details>
+<summary><b>Is TaroBird free? Does it include model credits?</b></summary>
+
+TaroBird is free and open source, and the Apps are free to download, including on iOS. It does not include AI engines, model accounts or credits: you sign in to each official CLI on the host, and its provider bills your usage.
+
+</details>
+
+<details>
+<summary><b>Where does my data go?</b></summary>
+
+Bots, conversations and files are stored on your own hosts. Prompts and files an engine works with go to that engine's model provider, just as they would in a terminal. Remote connections use TLS, and a VPS relay only forwards traffic. Application-layer end-to-end encryption is not implemented. [Details](docs/details.md)
+
+</details>
+
+<details>
+<summary><b>What are groups, Agent Bus and ADHD mode?</b></summary>
+
+Groups put several Bots in one conversation, with topics and discussion modes, on desktop and phone. Agent Bus is a visual desktop workflow that assigns each step to a Bot. ADHD mode is a desktop board (macOS / Windows) with up to 12 conversations side by side. Groups and Agent Bus currently work within one host.
+
+</details>
 
 ## Acknowledgements
 

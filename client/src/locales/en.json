@@ -3108,6 +3108,11 @@
   "多台主机共用云服务器": "Sharing a cloud server across hosts",
   "可以共用一台云服务器和同一个隧道端口，但每台主机仍需自己的中转入口（各用一个端口）。": "Hosts can share one cloud server and one tunnel port, but each host still needs its own relay endpoint (its own port).",
   "请先完成部署，再填写当前主机的入口地址。这里只保存线路，不会自动部署中转。": "Set up the relay first, then enter the endpoint for this host. Saving an address here does not deploy a relay.",
+  "给部署 Bot 的 VPS 中转说明": "VPS relay instructions for a deployment Bot",
+  "复制 VPS 中转部署说明": "Copy VPS relay setup instructions",
+  "请按 TaroBird 仓库中的 docs/client/remote-access.md、docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md，为我用 VPS 中转连接现有主机。先核对现有服务，只在已授权范围内操作，保留原主机、配对和已有线路。请勿把密钥、主机或 VPS 的真实信息写入仓库。": "Follow docs/client/remote-access.en.md, docs/client/vps-relay-manual.md and docs/client/relay-deployment.md in the TaroBird repository to connect to my existing host through a VPS relay. Check the services already running, work within the access I authorize, and preserve my host, device pairings and existing routes. Keep keys and real host and VPS details out of the repository.",
+  "新建中转前，请让我明确选择「仅 TCP（默认）」或「TCP + 实验性屏幕 UDP」，等我确认再部署。仅 TCP 也可照常连接和传屏。已有中转沿用现有设置。选择 UDP 时，只在共享隧道端口额外放行 IPv4 UDP（含云安全组）。各主机的 HTTPS 入口和原隧道继续用 TCP。720p/1080p 可协商 UDP，2K/最高 3K 当前走 TCP。": "Before creating a relay, ask me to choose TCP only (default) or TCP + experimental screen UDP, and wait for my answer before deploying. TCP alone supports regular connections and screen viewing. Retain the settings of existing relays. If I choose UDP, allow IPv4 UDP only on the shared tunnel port, including in the cloud security group. Per-host HTTPS and the existing tunnel still use TCP. 720p/1080p can negotiate UDP. 2K and Up to 3K currently use TCP.",
+  "请回复手机应填写的 HTTPS 入口，并分别报告中转配置结果、从哪个网络验证了 UDP 可达性、屏幕 UDP 媒体是否连通。提示我在被控电脑的「屏幕控制设置 → UDP 加速（实验性）」开启，再用获授权的设备在查看器打开「… → 性能数据覆盖层 → 当前链路」，在画面刷新时查看是否实际走 VPS UDP。未测的项目标为未验证，只有 UDP 探测回包时请只报告可达。": "Return the HTTPS endpoint for my phone. Report the relay configuration result, the network used to verify UDP reachability, and whether screen UDP media was connected. Show me Screen control → UDP boost (experimental) on the controlled computer, then … → Performance overlay → Active route in the viewer on an authorized device, where I can check whether frames are arriving over VPS UDP. Mark untested items as unverified. If only the UDP probe got a reply, report reachability alone.",
   "上移中转 {0}": "Move relay {0} up",
   "下移中转 {0}": "Move relay {0} down",
   "移除中转 {0}": "Remove relay {0}",
@@ -7293,6 +7298,8 @@
   "安装 {0}": "Install {0}",
   "已开通：本机 {0} 个 Bot 可以相互发消息。": "Done: all {0} Bots on this Host can message each other.",
   "已开通 {0}/{1} 个 Bot，之后中断：{2}": "Done for {0}/{1} Bots, then stopped: {2}",
+  "批量开通已中断，已重新核对主机授权。": "Bulk approval was interrupted. Grants have been rechecked with the Host.",
+  "尚未确认批量开通结果。连接恢复后会重新核对主机授权，不会自动重复开通。": "The bulk approval result is unconfirmed. Grants will be rechecked when the connection returns. Approval will not be retried automatically.",
   "本机所有 Bot 已相互通信": "All Bots on this Host can message each other",
   "本机所有 Bot 相互通信": "Let all Bots on this Host message each other",
   "本机 {0} 个 Bot · 已开通 {1}/{2} 条授权": "{0} Bots on this Host · {1}/{2} grants allowed",
@@ -7312,5 +7319,6 @@
   "暂时无法读取任务状态，请刷新。": "Task status could not be read. Refresh to try again.",
   "上次采样于 {0}（{1}）": "Last sampled at {0} ({1})",
   "旧读数": "Previous reading",
-  "右侧面板": "Side panels"
+  "右侧面板": "Side panels",
+  "保存或放弃下方的修改后，可以一键开通。": "Save or discard the changes below to turn this on."
 }

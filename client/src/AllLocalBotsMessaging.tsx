@@ -41,8 +41,6 @@ export function AllLocalBotsMessaging({ connection, active, refreshKey }: { conn
     return () => controller.abort();
   }, [active, busy, read, refreshKey]);
   if (!view || view.bots.length < 2) return null;
-  const counts = localMeshCounts(view), done = counts.allowed === counts.total;
-
   const run = async () => {
     if (running.current) return;
     running.current = true;
@@ -77,6 +75,16 @@ export function AllLocalBotsMessaging({ connection, active, refreshKey }: { conn
     }
   };
 
+  return <LocalBotMeshRow snapshot={view} busy={busy} error={error} notice={notice} onRun={run}/>;
+}
+
+export function LocalBotMeshRow({ snapshot, busy, disabled = false, disabledHint, error, notice, onRun }: {
+  snapshot?: BotMessageGrantsSnapshot; busy: boolean; disabled?: boolean; disabledHint?: string;
+  error?: string; notice?: string; onRun: () => Promise<void>;
+}) {
+  const feedback = (error || notice) && <p className={`workspace-mesh-feedback${error ? " is-error" : ""}`} role={error ? "alert" : "status"}>{error || notice}</p>;
+  if (!snapshot || snapshot.bots.length < 2) return feedback ? <div className="workspace-mesh">{feedback}</div> : null;
+  const counts = localMeshCounts(snapshot), done = counts.allowed === counts.total;
   return <div className="workspace-mesh">
     <div className={`workspace-mesh-row${done ? " is-done" : ""}`}>
       <span className="workspace-mesh-icon" aria-hidden="true">{done ? <Check size={14}/> : <Network size={14}/>}</span>
@@ -84,8 +92,8 @@ export function AllLocalBotsMessaging({ connection, active, refreshKey }: { conn
         <strong>{done ? t("本机所有 Bot 已相互通信") : t("本机所有 Bot 相互通信")}</strong>
         <small>{t("本机 {0} 个 Bot · 已开通 {1}/{2} 条授权", counts.bots, counts.allowed, counts.total)}</small>
       </span>
-      {!done && <button type="button" className="workspace-mesh-btn" disabled={busy} onClick={() => void run()}>{busy ? t("正在开通…") : t("一键开通")}</button>}
+      {!done && <button type="button" className="workspace-mesh-btn" disabled={busy || disabled} title={disabledHint} onClick={() => void onRun()}>{busy ? t("正在开通…") : t("一键开通")}</button>}
     </div>
-    {(error || notice) && <p className={`workspace-mesh-feedback${error ? " is-error" : ""}`} role={error ? "alert" : "status"}>{error || notice}</p>}
+    {feedback}
   </div>;
 }

@@ -23,7 +23,7 @@ export function localMeshCounts(view: BotMessageGrantsSnapshot): { bots: number;
 export async function applyLocalMesh(
   initial: BotMessageGrantsSnapshot,
   save: (command: BotMessageGrantsCommand) => Promise<BotMessageGrantsSnapshot>,
-  onSourceComplete: (view: BotMessageGrantsSnapshot) => void,
+  onSourceComplete?: (view: BotMessageGrantsSnapshot) => void,
 ) {
   let current = initial;
   for (const { sourceBot, targets } of missingLocalGrants(initial)) {
@@ -33,6 +33,6 @@ export async function applyLocalMesh(
     }
     const granted = new Set(current.grants.filter(grant => grant.sourceBot === sourceBot).map(grant => grant.targetBot));
     if (!targets.every(target => granted.has(target))) throw new Error("grants_changed");
-    onSourceComplete(current);
+    onSourceComplete?.(current);
   }
 }

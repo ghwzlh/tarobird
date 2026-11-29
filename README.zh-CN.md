@@ -16,6 +16,7 @@
   <a href="#快速开始"><b>快速开始</b></a> &nbsp;·&nbsp;
   <a href="#联机方式">联机方式</a> &nbsp;·&nbsp;
   <a href="docs/details.zh-CN.md">详细说明</a> &nbsp;·&nbsp;
+  <a href="#常见问题">常见问题</a> &nbsp;·&nbsp;
   <a href="docs/README.md">文档</a> &nbsp;·&nbsp;
   <a href="README.md">English</a>
 </p>
@@ -334,6 +335,78 @@ flowchart TB
 | [详细说明](docs/details.zh-CN.md) | 功能清单、引擎与权限、私有网络、跨主机任务、CLI、消息队列、隔离与共享、系统架构、数据去向、升级、源码构建、开发状态、命名与兼容 |
 | [文档导航](docs/README.md) | 全部设计、配置与验证文档 |
 | [Releases](https://github.com/cloveric/tarobird/releases/latest) | 安装包下载与发布说明 |
+
+## 常见问题
+
+<details>
+<summary><b>TaroBird 是什么？</b></summary>
+
+TaroBird 是开源、自托管的 AI 智能体 IM，也是一个聊天式的 ADE（智能体开发环境）。它在你自己的电脑或服务器上运行 Codex、Claude Code、Kimi Code、DeepSeek Harness、Antigravity、Pi 的官方 CLI，以及 oh-my-pi（omp），把每个 CLI 变成一个 Bot，在桌面或手机上像聊天一样使用。Bot、对话和文件都留在你自己的主机上。
+
+</details>
+
+<details>
+<summary><b>能在手机上用 Claude Code 吗？</b></summary>
+
+可以。如果你只用 Claude Code，Anthropic 官方的 Remote Control 是最直接的方式。想把 Claude Code 和其他智能体放进一个 App 时，可以用 TaroBird：在电脑上安装 TaroBird，登录官方 `claude` CLI，再配对手机。之后桌面和手机共享同一批对话，可以看回复、回答提问、接收文件。要接着用已有的 Claude Code 会话，使用 `/resume`。Bot 一直运行在那台电脑上，所以电脑要保持开机联网。
+
+</details>
+
+<details>
+<summary><b>能在一个 App 里同时用 Claude Code 和 Codex 吗？桌面和手机都能用吗？</b></summary>
+
+可以。在主机上安装并登录这两个官方 CLI，它们会作为两个 Bot 出现在同一个 App 里，macOS、Windows、iOS、Android 都能用。可以分别聊，也可以拉进一个群，一个写、一个审。
+
+</details>
+
+<details>
+<summary><b>支持 Kimi Code、DeepSeek Harness、Antigravity（反重力）和 Pi 吗？</b></summary>
+
+支持。TaroBird 运行官方的 `kimi`、`dsh`、`agy`、`pi` CLI，以及 oh-my-pi（`omp`），用法和 Codex、Claude Code 一样。各家 CLI 需要你自己安装并登录。
+
+</details>
+
+<details>
+<summary><b>和其他在手机上用编程智能体的 App 有什么不同？</b></summary>
+
+很多同类 App 一次只管一个智能体。TaroBird 像聊天软件管理联系人一样管理多个智能体：每个官方 CLI 是一个 Bot，多个 Bot 可以进同一个群讨论，桌面端的 Agent Bus 可以编排多 Bot 流程，不同电脑上的 Bot 在你授权后还能互相派活。它是自托管的，是聊天式的 ADE，不是带编辑器的 IDE。
+
+</details>
+
+<details>
+<summary><b>支持哪些平台？</b></summary>
+
+桌面 App 有 macOS（Apple 芯片）和 Windows（x64）版。iOS 可在 App Store 下载（目前中国大陆商店未上架），也有 TestFlight 公测。Android 在 [Releases](https://github.com/cloveric/tarobird/releases/latest) 提供 APK。无界面的 TaroBird CLI 可以把电脑或服务器（包括 Linux）作为主机运行，配对过的浏览器也可以使用主机自带的[网页版](docs/client/web-client.zh-CN.md)。
+
+</details>
+
+<details>
+<summary><b>手机怎么连到运行 Bot 的电脑？</b></summary>
+
+用手机扫描电脑上的二维码，把手机显示的 8 位配对码输入电脑并确认。配对后，手机可以通过局域网、Tailscale，或你自己部署的 VPS 中转连接。中转只转发连接，Bot 仍在你的电脑上运行，所以电脑要保持开机联网；也可以把完整主机跑在 VPS 上。[联机方式](#联机方式)
+
+</details>
+
+<details>
+<summary><b>TaroBird 免费吗？包含模型额度吗？</b></summary>
+
+TaroBird 免费且开源，各端 App 都可以免费下载，包括 iOS。它不包含 AI 引擎、模型账号或额度：你在主机上自行登录各家官方 CLI，用量由对应服务商计费。
+
+</details>
+
+<details>
+<summary><b>数据会去哪里？</b></summary>
+
+Bot、对话和文件保存在你自己的主机上。引擎处理的提示词和文件会发给该引擎的模型服务商，和在终端里使用时一样。远程连接使用 TLS，VPS 中转只转发流量。目前没有实现应用层端到端加密。[详细说明](docs/details.zh-CN.md)
+
+</details>
+
+<details>
+<summary><b>群组、Agent Bus 和 ADHD 模式是什么？</b></summary>
+
+群组把多个 Bot 放进同一段对话，支持话题和讨论模式，桌面和手机都能进入。Agent Bus 是桌面端的可视化流程，每一步指定一个 Bot。ADHD 模式是桌面端（macOS / Windows）的看板，最多同时并排 12 个对话。目前群组和 Agent Bus 都在同一台主机内运行。
+
+</details>
 
 ## 致谢
 

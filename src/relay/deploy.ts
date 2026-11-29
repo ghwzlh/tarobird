@@ -37,10 +37,16 @@ function encodedFile(name: string, content: string | Buffer): string {
   // Names are fixed by this module. Data can never become shell syntax.
   return `base64 --decode > "$stage/${name}" <<'TAROCUB_DATA'\n${Buffer.from(content).toString("base64")}\nTAROCUB_DATA\n`;
 }
-export async function prepareRelayDeployment(configFile: string, bundleFile: string, fetcher: Fetch = globalThis.fetch, options?: { screenUdpAddress?: string }): Promise<{ script: string; summary: Record<string, unknown>; udpCheck?: { address: string; port: number } }> {
+export async function prepareRelayDeployment(configFile: string, bundleFile: string, fetcher: Fetch = globalThis.fetch, options?: {
+  screenUdpAddress?: string;
+  tcpOnly?: boolean;
+  selectScreenUdpAddress?: () => Promise<string | undefined>;
+}) {
   const config = relayDeploymentSchema.parse(JSON.parse(await readFile(configFile, "utf8")));
   const relay = config.relay;
-  if (options?.screenUdpAddress) relay.screenUdp = relayScreenUdpSchema.parse({ ...relay.screenUdp, address: options.screenUdpAddress });
+  if (options?.tcpOnly && relay.screenUdp) throw new Error("--tcp-only conflicts with relay.screenUdp in the deployment file.");
+  const screenUdpAddress = options?.screenUdpAddress ?? (relay.screenUdp || options?.tcpOnly ? undefined : await options?.selectScreenUdpAddress?.());
+  if (screenUdpAddress) relay.screenUdp = relayScreenUdpSchema.parse({ ...relay.screenUdp, address: screenUdpAddress });
   const runtime = config.runtime ?? await resolveRelayRuntime(fetcher);
   if (relay.screenUdp && config.peerRelay?.port === relay.tunnelPort) throw new Error("Screen UDP and the peer relay need separate UDP ports");
   if (relay.publicHost !== "0.0.0.0" || relay.tunnelHost !== "0.0.0.0") throw new Error("Deployment expects IPv4 public listeners on 0.0.0.0");
@@ -236,7 +242,9 @@ printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unatten
 printf 'TAROCUB_DEPLOYED revision=%s changed=%s firewallChanged=%s\n' "$revision" "$changed" "$firewall_changed"
 cat "$stage/status.json"
 `;
-  return { script, ...(relay.screenUdp ? { udpCheck: { address: relay.screenUdp.address, port: relay.tunnelPort } } : {}), summary: { service: "tarocub-relay", revision, serverName: relay.serverName, ports: { public: relay.publicPort, ...(publicPorts.length > 1 ? { additionalPublic: publicPorts.slice(1) } : {}), tunnel: relay.tunnelPort, ...(relay.screenUdp ? { screenUdp: relay.tunnelPort } : {}), health: `127.0.0.1:${healthPort}`, ssh: "preserve current SSH server port" }, runtime: runtime.version, files: Object.keys(files), firewall: "dedicated VPS: allow established traffic, loopback, Tailscale, ICMP, SSH, public and tunnel ports; drop other inbound traffic", updates: config.updates ? { relay: "daily signed release feed", url: config.updates.url, minRelease: config.updates.minRelease, os: "signed distribution security updates", node: "idempotent redeploy" } : "OS security updates; relay code and Node runtime updated by idempotent redeploy", companions: companions.summary, rollback: "restore previous release, managed unit/config files, service states and firewall on failure", secrets: "only explicit tunnel and optional companion credentials are transferred; no Hub identity or Hub TLS key is read; enrollment keys are removed with the private temporary staging directory" } };
+  const udpCheck = relay.screenUdp ? { address: relay.screenUdp.address, port: relay.tunnelPort } : undefined;
+  const screenTransport = udpCheck ? "tcp-with-experimental-screen-udp" : "tcp-only";
+  return { script, ...(udpCheck ? { udpCheck } : {}), summary: { service: "tarocub-relay", revision, serverName: relay.serverName, screenTransport, ports: { public: relay.publicPort, ...(publicPorts.length > 1 ? { additionalPublic: publicPorts.slice(1) } : {}), tunnel: relay.tunnelPort, ...(udpCheck ? { screenUdp: udpCheck.port } : {}), health: `127.0.0.1:${healthPort}`, ssh: "preserve current SSH server port" }, runtime: runtime.version, files: Object.keys(files), firewall: "dedicated VPS: allow established traffic, loopback, Tailscale, ICMP, SSH, public and tunnel ports; drop other inbound traffic", updates: config.updates ? { relay: "daily signed release feed", url: config.updates.url, minRelease: config.updates.minRelease, os: "signed distribution security updates", node: "idempotent redeploy" } : "OS security updates; relay code and Node runtime updated by idempotent redeploy", companions: companions.summary, rollback: "restore previous release, managed unit/config files, service states and firewall on failure", secrets: "only explicit tunnel and optional companion credentials are transferred; no Hub identity or Hub TLS key is read; enrollment keys are removed with the private temporary staging directory" } };
 }
 export type SshRunner = (host: string, command: string, input?: string) => Promise<string>;
 export const runRelaySsh: SshRunner = (host, command, input) => new Promise((resolve, reject) => {
@@ -248,13 +256,16 @@ export const runRelaySsh: SshRunner = (host, command, input) => new Promise((res
   child.on("close", (code) => { clearTimeout(timer); if (code === 0) resolve(output); else reject(new Error(`SSH relay operation failed (${code}): ${error}`)); });
 });
 export async function deployRelay(host: string, plan: Awaited<ReturnType<typeof prepareRelayDeployment>>, runner: SshRunner = runRelaySsh): Promise<string> {
+  return (await deployRelayWithReceipt(host, plan, runner)).output;
+}
+export async function deployRelayWithReceipt(host: string, plan: Awaited<ReturnType<typeof prepareRelayDeployment>>, runner: SshRunner = runRelaySsh) {
   validateSshHost(host);
   // SSH_CONNECTION is evaluated only on the remote host, before sudo strips it.
   const output = await runner(host, "set -- $SSH_CONNECTION; test -n \"$4\" || exit 1; if test \"$(id -u)\" = 0; then TAROCUB_SSH_PORT=$4 bash -s; else sudo -n env TAROCUB_SSH_PORT=$4 bash -s; fi", plan.script);
-  const marker = output.indexOf(`TAROCUB_DEPLOYED revision=${String(plan.summary.revision)} `);
+  const marker = output.indexOf(`TAROCUB_DEPLOYED revision=${plan.summary.revision} `);
   if (marker < 0) throw new Error("Relay installation returned no verified receipt");
-  relayHealthSchema.parse(JSON.parse(output.slice(output.indexOf("\n", marker) + 1)));
-  return output;
+  const health = relayHealthSchema.parse(JSON.parse(output.slice(output.indexOf("\n", marker) + 1)));
+  return { output, health };
 }
 const relayHealthSchema = z.object({ service: z.literal("tarocub-relay"), connected: z.boolean(), pending: z.number().int().min(0), connections: z.number().int().min(0), publicPort: z.number().int().min(1).max(65535), tunnelPort: z.number().int().min(1).max(65535),
   hosts: z.array(z.object({ publicPort: z.number().int().min(1).max(65535), connected: z.boolean() })).max(RELAY_MAX_HOSTS).optional(),

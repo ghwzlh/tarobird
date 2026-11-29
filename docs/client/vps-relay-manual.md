@@ -518,11 +518,18 @@ all of them while it lasts, as it could for the one before.
 
 ## Optional UDP boost for remote screens
 
-Use the current relay and Host runtime. For a dedicated relay, add
-`--screen-udp <VPS public IPv4>` to `hub relay deploy`. The dry run lists the
-shared tunnel port under `screenUdp`. The installer adds that IPv4 UDP rule
-to its dedicated firewall. Open **UDP on the existing tunnel port** in the
-cloud security group. The device HTTPS ports continue to serve TCP.
+For a new relay, choose **TCP only (default)** or **TCP + experimental screen
+UDP**. TCP alone supports regular connections and screen viewing. For UDP, use a
+compatible relay, Host and viewer. On a dedicated relay, interactive apply asks
+before SSH when no mode is specified. Press 1 or Enter for TCP, 2 to enter the
+VPS public IPv4, or q to cancel. Automation can omit UDP configuration or
+explicitly pass `--tcp-only` for a TCP deployment. For UDP, add
+`--screen-udp <VPS public IPv4>` to `hub relay deploy`. Use `--dry-run --human`
+to check the selected mode and ports. The installer adds IPv4 UDP on the shared
+tunnel port. Open **UDP on that same port** in the cloud security group. Per-host
+HTTPS and the existing tunnel still use TCP. Compatible endpoints can negotiate
+UDP at 720p/1080p. 2K and Up to 3K currently use TCP. Retain existing relay settings
+when adding another host.
 
 On a shared VPS, use the existing service and upgrade procedure. In the relay
 runtime configuration, add `"screenUdp": { "address": "<VPS public IPv4>" }`.
@@ -535,9 +542,11 @@ parses the TCP-only schema.
 
 Run `tarobird relay screen-udp-check <VPS name or IPv4> <tunnel port>` from
 outside the VPS. This checks for a correlated STUN reply over UDP. Then enable
-**Screen control → UDP boost (experimental)** on the pilot Host and open an
-authorized screen from a different network. Check that the performance overlay
-reports an active UDP route while frames render. The relay's local status reports
-per-Host forwarded bytes and dropped packets. See the
+**Screen control → UDP boost (experimental)** on the controlled computer and open
+an authorized screen from a different network. In **… → Performance overlay →
+Active route**, check for **UDP · VPS relay** while frames render. The relay's local
+status reports per-Host forwarded bytes and dropped packets. Report configuration,
+UDP reachability from the test network, and screen media connectivity separately.
+Mark untested items as unverified. See the
 [screen UDP verification guide](screen-udp-transport.md) for the negative and
 fallback checks.
