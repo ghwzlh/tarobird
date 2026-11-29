@@ -295,8 +295,12 @@ export interface OmpResponseFrame {
   code?: string;
 }
 
-export interface OmpSessionState extends Omit<PiSessionState, "thinkingLevel" | "pendingMessageCount"> {
-  thinkingLevel: PiThinkingLevel | "inherit" | "auto";
+export type OmpThinkingSelector = PiThinkingLevel | "inherit" | "auto";
+
+export interface OmpSessionState extends Omit<PiSessionState, "model" | "thinkingLevel" | "pendingMessageCount"> {
+  model?: OmpModel;
+  thinkingLevel?: OmpThinkingSelector;
+  configuredThinkingLevel?: OmpThinkingSelector;
   pendingMessageCount?: number;
   queuedMessageCount?: number;
   isSettled?: boolean;
@@ -540,4 +544,6 @@ export function encodeOmpRecord(record: Record<string, unknown>): string {
   return `${JSON.stringify(record)}\n`;
 }
 
-export type OmpModel = PiModel;
+export interface OmpModel extends PiModel {
+  thinking?: { efforts?: readonly string[]; effortMap?: Record<string, unknown> };
+}

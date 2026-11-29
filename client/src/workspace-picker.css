@@ -1,4 +1,4 @@
-/* Header workspace indicator (desktop & phone) */
+/* Header workspace indicator (desktop only: on phones it crowded the title and Host; 对话详情 still shows it). */
 .header-workspace-name {
   display: inline-flex;
   align-items: center;
@@ -26,9 +26,7 @@
 }
 @media (max-width: 760px) {
   .header-workspace-name {
-    max-width: 7.5em;
-    padding: 1px 6px;
-    font-size: 11px;
+    display: none;
   }
 }
 

@@ -83,7 +83,7 @@ function makeConnection(hostKey: string): FakeConnection {
   return {
     identity: { hubPublicKey: hostKey },
     isReadOnly: false,
-    // The Settings page reads the Host clock offset when it decides which cards to read on opening.
+    // The Settings page uses the Host clock offset for refresh cooldowns.
     state: { serverTimeOffset: 0 },
     readEngineQuota: vi.fn(),
     refreshEngineQuota: vi.fn(),
@@ -341,8 +341,7 @@ describe("useUsageReadings and useEngineQuota hook regression tests (#137)", () 
     const conn2 = makeConnection("host-settings-1");
     let liveDir: QuotaDirectory = { generatedAt: isoAt(BASE_NOW), scopes: [initial, second], truncated: false };
     conn2.readEngineQuotas.mockImplementation(async () => liveDir);
-    // Opening the page reads each card whose reading is past the Host's 60 s freshness without a click (#75, #96).
-    // The Host answers with the reading it has and a cooldown, as a Gateway does.
+    // An explicit refresh returns the held reading and a cooldown, as a Gateway does.
     conn2.refreshEngineQuota.mockImplementation(async (scope: Pick<QuotaScope, "id">) => ({
       ...liveDir.scopes.find(item => item.id === scope.id)!,
       observedAt: isoAt(BASE_NOW),
@@ -376,10 +375,11 @@ describe("useUsageReadings and useEngineQuota hook regression tests (#137)", () 
     const rendersBeforeOnline = renderCount;
     await act(async () => { root!.render(createElement(Harness, { online: true, supported: true })); });
     expect(conn2.readEngineQuotas).toHaveBeenCalledTimes(1);
-    // Both five-minute-old cards are read once each, automatically, and that is all: the list is not read
-    // again and no card is read twice.
-    expect(conn2.refreshEngineQuota.mock.calls.map(args => (args[0] as QuotaScope).id).sort()).toEqual(["alpha", "beta"]);
+    expect(conn2.refreshEngineQuota).not.toHaveBeenCalled();
     expect(renderCount - rendersBeforeOnline).toBeLessThan(10);
+    await act(async () => { await hookResult!.readDirectory(undefined, true); });
+    expect(conn2.readEngineQuotas).toHaveBeenCalledTimes(2);
+    expect(conn2.refreshEngineQuota.mock.calls.map(args => (args[0] as QuotaScope).id).sort()).toEqual(["alpha", "beta"]);
     expect(hookResult?.busy).toEqual([]);
     expect(hookResult?.directory?.scopes).toHaveLength(2);
     expect(hookResult?.cachedScopeIds.size).toBe(0);
@@ -420,6 +420,82 @@ describe("useUsageReadings and useEngineQuota hook regression tests (#137)", () 
     }
     return { result, element: createElement(Harness) };
   }
+
+  it("skips a queued bulk refresh when a newer reading adds a cooldown before dispatch", async () => {
+    const conn = makeConnection("host-settings-queued-cooldown");
+    const first = makeScope(BASE_NOW, 40);
+    const second = makeScope(BASE_NOW, 50, { id: "beta", botIds: ["beta"] });
+    const queued = makeScope(BASE_NOW, 60, { id: "gamma", botIds: ["gamma"] });
+    conn.readEngineQuotas.mockResolvedValue({ generatedAt: isoAt(BASE_NOW), scopes: [first, second, queued], truncated: false });
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    conn.refreshEngineQuota.mockImplementation(async (scope: QuotaScope) => {
+      await held;
+      return scope;
+    });
+    const { result, element } = settingsHarness(conn);
+    await act(async () => { root!.render(element); });
+    await act(async () => { await result.value!.readDirectory(undefined, true); });
+    expect(conn.refreshEngineQuota.mock.calls.map(([scope]) => scope.id)).toEqual(["alpha", "beta"]);
+
+    await act(async () => {
+      applyHostQuotaScope(conn, "gamma", { ...queued, nextRefreshAt: isoAt(BASE_NOW, 30_000) }, BASE_NOW);
+      release();
+    });
+    expect(result.value?.busy).toEqual([]);
+    expect(conn.refreshEngineQuota.mock.calls.map(([scope]) => scope.id)).toEqual(["alpha", "beta"]);
+  });
+
+  it("finishes unrelated bulk reads and skips a peer whose shared account is discovered mid-queue", async () => {
+    const conn = makeConnection("host-settings-membership");
+    const first = makeScope(BASE_NOW, 40);
+    const second = makeScope(BASE_NOW, 50, { id: "independent", botIds: ["independent"] });
+    const peer = makeScope(BASE_NOW, 55, { id: "beta", botIds: ["beta"] });
+    const remaining = makeScope(BASE_NOW, 60, { id: "gamma", botIds: ["gamma"] });
+    const shared = { sharing: "verified" as const, botIds: ["alpha", "beta"] };
+    const mergedFirst = { ...first, ...shared, nextRefreshAt: isoAt(BASE_NOW, 30_000) };
+    const mergedPeer = { ...peer, ...shared };
+    const directory = (scopes: QuotaScope[]) => ({ generatedAt: isoAt(BASE_NOW), scopes, truncated: false });
+    conn.readEngineQuotas
+      .mockResolvedValueOnce(directory([first, second, peer, remaining]))
+      .mockResolvedValueOnce(directory([first, second, peer, remaining]))
+      .mockResolvedValue(directory([mergedFirst, second, mergedPeer, remaining]));
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    conn.refreshEngineQuota.mockImplementation(async (scope: QuotaScope) => {
+      if (scope.id === "independent") await held;
+      return scope.id === "alpha" ? mergedFirst : scope;
+    });
+    const { result, element } = settingsHarness(conn);
+    await act(async () => { root!.render(element); });
+    await act(async () => { await result.value!.readDirectory(undefined, true); });
+    expect(conn.refreshEngineQuota.mock.calls.map(([scope]) => scope.id)).toEqual(["alpha", "independent", "gamma"]);
+    expect(conn.readEngineQuotas).toHaveBeenCalledTimes(2);
+    await act(async () => { release(); });
+    expect(conn.readEngineQuotas).toHaveBeenCalledTimes(3);
+    expect(result.value?.directory?.scopes.map(scope => scope.id)).toEqual(["alpha", "independent", "beta", "gamma"]);
+  });
+
+  it("cancels other bulk reads immediately after the owner loses permission", async () => {
+    const conn = makeConnection("host-settings-bulk-revoked");
+    const scopes = ["alpha", "beta", "gamma"].map(id => makeScope(BASE_NOW, 40, { id, botIds: [id] }));
+    conn.readEngineQuotas.mockResolvedValue({ generatedAt: isoAt(BASE_NOW), scopes, truncated: false });
+    let revoke = () => {};
+    const held = new Promise<QuotaScope>((_resolve, reject) => { revoke = () => reject(new HubHttpError(403, "forbidden")); });
+    conn.refreshEngineQuota.mockImplementationOnce(() => held);
+    conn.refreshEngineQuota.mockImplementationOnce((_scope: QuotaScope, signal: AbortSignal) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const { result, element } = settingsHarness(conn);
+    await act(async () => { root!.render(element); });
+    await act(async () => { await result.value!.readDirectory(undefined, true); });
+    expect(conn.refreshEngineQuota.mock.calls.map(([scope]) => scope.id)).toEqual(["alpha", "beta"]);
+    await act(async () => { revoke(); });
+    expect(conn.refreshEngineQuota.mock.calls[1]?.[1]?.aborted).toBe(true);
+    expect(conn.refreshEngineQuota.mock.calls.map(([scope]) => scope.id)).toEqual(["alpha", "beta"]);
+    expect(result.value?.error).toBe("permission");
+    expect(result.value?.directory).toBeUndefined();
+  });
 
   it.each(["auth_changed", "login_required", "mode_not_supported", "not_adapted", "scope_unverifiable"] as const)(
     "retires the Settings reading when a conversation reports %s, then shows the new login", async reason => {
@@ -521,6 +597,8 @@ describe("useUsageReadings and useEngineQuota hook regression tests (#137)", () 
     const { result, element } = settingsHarness(conn);
 
     await act(async () => { root!.render(element); });
+    expect(conn.refreshEngineQuota).not.toHaveBeenCalled();
+    await act(async () => { await result.value!.readDirectory(undefined, true); });
 
     // One native read for the card, not one per Bot.
     expect(conn.refreshEngineQuota).toHaveBeenCalledTimes(1);
@@ -547,6 +625,8 @@ describe("useUsageReadings and useEngineQuota hook regression tests (#137)", () 
     const { result, element } = settingsHarness(conn);
 
     await act(async () => { root!.render(element); });
+    expect(conn.refreshEngineQuota).not.toHaveBeenCalled();
+    await act(async () => { await result.value!.readDirectory(undefined, true); });
     expect(conn.refreshEngineQuota).toHaveBeenCalledTimes(1);
     expect(result.value?.waitingLate).toEqual(["writer"]);
     expect(readStoredQuota(conn, "writer", BASE_NOW)).toBeUndefined();

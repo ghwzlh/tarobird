@@ -425,6 +425,12 @@ CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, type TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS conversation_members (conversation_id TEXT NOT NULL REFERENCES conversations(id), member_type TEXT NOT NULL CHECK(member_type IN ('user','bot')), member_id TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conversation_id,member_type,member_id));
 CREATE TABLE IF NOT EXISTS events (conversation_id TEXT NOT NULL REFERENCES conversations(id), seq INTEGER NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(conversation_id,seq));
 CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id), author_id TEXT NOT NULL, author_type TEXT NOT NULL, blocks_json TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL, client_msg_id TEXT, reply_to TEXT, created_at INTEGER NOT NULL, UNIQUE(author_id,client_msg_id));
+CREATE TABLE IF NOT EXISTS agy_goal_card_repairs (
+  conversation_id TEXT NOT NULL, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  refresh_seq INTEGER NOT NULL, content_seq INTEGER NOT NULL, content_at INTEGER NOT NULL, unread_seq INTEGER NOT NULL,
+  PRIMARY KEY(conversation_id,message_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS agy_goal_card_repairs_replay ON agy_goal_card_repairs(conversation_id,refresh_seq);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(message_id UNINDEXED, conversation_id UNINDEXED, body, tokenize='trigram');
 CREATE TABLE IF NOT EXISTS attachments (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id), owner_id TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT NOT NULL, name TEXT NOT NULL, stored_name TEXT NOT NULL, complete INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS attachment_recording (attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE, recording INTEGER NOT NULL CHECK(recording IN (0,1)));

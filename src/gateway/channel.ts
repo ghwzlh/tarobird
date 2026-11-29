@@ -10,9 +10,9 @@ import { RUN_CHANGES_CAPABILITY } from "../client-protocol/run-changes.js";
 import { queueNoticeSchema } from "../client-protocol/queue-notice.js";
 import { transcriptionStateSchema } from "../client-protocol/voice-presentation.js";
 import { publicThinkingPreview } from "../client-protocol/run-thinking.js";
-import { publicPlanPreview } from "../client-protocol/run-plan.js";
+import { publicPlanPreview, runPlanActivity } from "../client-protocol/run-plan.js";
 import { attachmentMime } from "../client-protocol/attachment-mime.js";
-import { RUN_CAPABILITY, RUN_SCOPES_CAPABILITY, isRunActive, anyRun, runSummarySchema, scopedJournal, type RunEntry, type ScopedJournal } from "../client-protocol/run.js";
+import { RUN_CAPABILITY, RUN_SCOPES_CAPABILITY, isRunActive, anyRun, nativeRun, runSummarySchema, scopedJournal, type RunEntry, type ScopedJournal } from "../client-protocol/run.js";
 import { routeAlertSchema } from "../hub/route-monitor.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { widgetBlock, type WidgetInput } from "../client-protocol/widget.js";
@@ -26,7 +26,7 @@ import { z } from "zod";
 import { CHUNK_BYTES, blocksText, conversationSchema, messageSchema, type Block, type CardElement, type Conversation, type Json, type Message } from "../client-protocol/index.js";
 import { newId } from "../hub/store.js";
 import { withChannelProfile } from "./platform-profile.js";
-import type { CoreFetchedMessage, CoreRuntimeChannelLike, CoreSendOptions, CoreStreamControllerLike } from "../core/types.js";
+import type { CardUpdateOptions, CoreFetchedMessage, CoreRuntimeChannelLike, CoreSendOptions, CoreStreamControllerLike } from "../core/types.js";
 import { translateCard } from "./card-translator.js";
 import { GatewayTransport } from "./transport.js";
 import { GatewayReceipts } from "./receipts.js";
@@ -409,7 +409,10 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
       if (!changed) return;
       // Keep the current body and status, never replay the captured terminal
       // card over a newer publication or manufacture another reply.
-      const message = messageSchema.parse(await this.transport.request("publish", { id: old.id, conversationId: old.conversationId, blocks, version: old.version + 1, status: old.status }));
+      const message = messageSchema.parse(await this.transport.request("publish", {
+        id: old.id, conversationId: old.conversationId, blocks, version: old.version + 1, status: old.status,
+        ...(runPlanActivity(old) ? { runPlanRefresh: true } : {}),
+      }));
       this.rememberMessage(message);
     });
     this.updates.set(target.messageId, work);
@@ -576,12 +579,16 @@ export class GatewayChannel implements CoreRuntimeChannelLike {
     this.rememberMessage(message);
     return { messageId: message.id };
   }
-  async updateCard(messageId: string, card: object): Promise<void> {
+  async updateCard(messageId: string, card: object, options?: CardUpdateOptions): Promise<void> {
     const work = (this.updates.get(messageId) ?? Promise.resolve()).catch(() => undefined).then(async () => {
       const old = await this.message(messageId);
       const prepared = await this.runCard(card, messageId, old.conversationId);
       try {
-        const message = messageSchema.parse(await this.transport.request("publish", { id: messageId, conversationId: old.conversationId, blocks: [prepared.block], version: old.version + 1, status: this.cardStatus(card) }));
+        const message = messageSchema.parse(await this.transport.request("publish", {
+          id: messageId, conversationId: old.conversationId, blocks: [prepared.block], version: old.version + 1, status: this.cardStatus(card),
+          ...(options?.runPlanRefresh && old.status === "complete" && prepared.block.type === "card" && nativeRun(prepared.block)
+            ? { runPlanRefresh: true } : {}),
+        }));
         this.rememberMessage(message);
       } finally { prepared.afterPublish?.(); }
     });

@@ -39,7 +39,7 @@ function reasonText(reason: QuotaReason | undefined, engine: QuotaEngine, authMo
     case "scope_unverifiable": return engine === "claude"
       ? t("Claude Code 的凭据来源无法由公开接口核实（例如 macOS 钥匙串登录），为避免显示其他账号的额度，不展示被动收到的读数。")
       : t("无法从运行主机的凭据文件确认当前账号（例如登录保存在系统钥匙串），读数不会保留；刷新时由引擎原生接口当场核对一次，只有原生回包能把当前用户、前后两次的工作区和这次用量对应到同一账号时才展示读数。");
-    case "offline": return t("Bot 当前离线，连接恢复后重新读取列表。");
+    case "offline": return t("Bot 当前离线，连接恢复后可刷新额度。");
     case "timeout": return t("读取原生额度超时，可稍后再刷新。");
     case "cancelled": return t("本次读取已取消，可重新刷新。");
     case "rate_limited": return t("原生服务暂时限制读取，请等待后再刷新。");
@@ -215,6 +215,11 @@ export function EngineQuota({ connection, active }: { connection: HubConnection;
     || cardScopes(scope).some(member => !!quota.errors[member.id])
     || scope.state === "stale" || scope.state === "offline" || quotaReadingExpired(scope, now)
     || (!!scope.observedAt && now - Date.parse(scope.observedAt) >= QUOTA_SHOWN_FOR_MS);
+  // Readings are shown, not re-read on open: an old row says how old instead of a bare 「待更新」.
+  const rowAge = (scopes: readonly QuotaScope[]) => {
+    const observed = scopes.map(scope => scope.observedAt).filter((value): value is string => !!value).sort()[0];
+    return observed ? quotaReadingAgeLabel(observed, now, locale) : undefined;
+  };
   const oldest = overview?.rows.flatMap(row => row.scopes).reduce<string | undefined>((value, scope) => scope.observedAt && (!value || Date.parse(scope.observedAt) < Date.parse(value)) ? scope.observedAt : value, undefined);
   const unreadTargets = overview?.unread.map(item => item.scope).filter(scope => {
     const members = cardScopes(scope);
@@ -238,10 +243,10 @@ export function EngineQuota({ connection, active }: { connection: HubConnection;
     {!online && <p className="quota-notice" role="status">{t("连接已断开，仅保留上次读数。恢复后重新核对。")}</p>}
     {unsupported ? <p role="status">{t("请更新主机以查看模型额度。")}</p> : <>
       <div className="quota-toolbar">
-        <button type="button" className="secondary" title={t("打开页面自动读取缓存；单卡刷新不会发送模型消息。")} disabled={!online || !supported || quota.loading || quota.busy.length > 0} onClick={() => void quota.readDirectory()}>
-          <RefreshCw size={14} aria-hidden="true"/>{t("重新读取列表")}
+        <button type="button" className="secondary" title={t("读取每张卡片的最新额度；不会发送模型消息。")} disabled={!online || !supported || quota.loading || quota.busy.length > 0} onClick={() => void quota.readDirectory(undefined, true)}>
+          <RefreshCw size={14} aria-hidden="true"/>{t("刷新全部")}
         </button>
-        <small>{oldest ? t("上次读数 · {0}", quotaReadingAgeLabel(oldest, now, locale)) : t("打开页面自动读取缓存；单卡刷新不会发送模型消息。")}</small>
+        <small>{oldest ? t("上次读数 · {0}", quotaReadingAgeLabel(oldest, now, locale)) : t("显示上次读数；点「刷新全部」读取最新额度。")}</small>
       </div>
       {quota.loading && <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true"/> {t("正在读取…")}</p>}
       {quota.error && <p className="quota-notice" role="alert">{quota.error === "permission" ? t("额度查看权限已变化，旧数据已清除。请重新连接后核对。") : quota.error === "upgrade" ? t("请更新主机以查看模型额度。") : t("未能读取额度列表，请重新读取。保留的读数不代表当前余额。")}</p>}
@@ -256,7 +261,7 @@ export function EngineQuota({ connection, active }: { connection: HubConnection;
           return <button type="button" key={row.key} className="quota-overview-row" data-stale={old || undefined} onClick={() => jumpTo(row.scopes[0]!)}
             aria-label={old ? t("上次读数：{0}", label) : label}>
             <span className="quota-overview-bot"><strong>{engines[row.engine]}</strong><small title={names}>{names}</small></span>
-            <span className="quota-overview-window">{old && <>{t("待更新")} · </>}{row.window}</span>
+            <span className="quota-overview-window">{old && <>{rowAge(row.scopes) ?? t("待更新")} · </>}{row.window}</span>
             <span className="quota-meter" aria-hidden="true"><span data-tone={tone} style={{ width: `${row.left}%` }}/></span>
             <span className="quota-overview-pct" data-tone={tone}>{formatNumber(row.left)}%</span>
             <span className="quota-overview-reset">{row.resetsAt ? formatResetCountdown(row.resetsAt, now).text : ""}</span>
@@ -289,7 +294,7 @@ export function EngineQuota({ connection, active }: { connection: HubConnection;
           : oldReading
             ? t("旧读数 · {0}", ageLabel)
             : stale
-              ? t("待更新")
+              ? scope.observedAt ? t("上次读数 · {0}", ageLabel) : t("待更新")
               : ({ ready: t("已读取"), stale: t("待更新"), unknown: t("尚无数据"), login_required: t("需要登录"), offline: t("离线"), unavailable: t("暂不可用"), unsupported: t("暂不支持") })[scope.state];
         const passive = scope.capability.mode === "passive";
         const canRead = quotaScopeCanRead(scope);

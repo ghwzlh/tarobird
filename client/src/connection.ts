@@ -91,6 +91,7 @@ import { z } from "zod";
 import { AUDIO_RECORDING_CAPABILITY, CAPABILITIES, REQUEST_LOCALES_CAPABILITY, MAX_FRAME_BYTES, MAX_FILE_BYTES, uploadLimitsSchema, clientFrameSchema, conversationSchema, eventSchema, type ClientFrame, type Conversation, type Json } from "../../src/client-protocol/index.js";
 import { CONVERSATION_SYNC_CAPABILITY, SNAPSHOT_ACTIVITY_CAPABILITY, SYNC_LINEAGE_CAPABILITY, snapshotFrameSchema } from "../../src/client-protocol/snapshot.js";
 import { cache as legacyCache, type ClientCache, type OutboxEntry, type Identity, type Route, type PendingPairing, type PendingPinChange } from "./storage.js";
+import { screenQualityProfile } from "../../src/client-protocol/screen-quality.js";
 import { screenRtcOfferText } from "../../src/client-protocol/screen-rtc.js";
 import { screenViewerRtcAvailable } from "./mobile-screen-viewer-transport.js";
 import { canReceiveScreenRtc, type ScreenRtcSignaling } from "./screen-rtc-receiver.js";
@@ -1762,7 +1763,7 @@ export class HubConnection {
     await this.httpRequest(`${HOST_TERMINALS_PATH}/${encodeURIComponent(id)}`, { method: "DELETE" }, { ms: 10_000, code: "terminal_request_timeout" });
   }
   async screenStatus() {
-    return screenStatusSchema.parse(await this.screenRequest(this.state.screenUdpBoostAvailable ? "/api/screens/status?includeWindows=1&includeUdpStatus=1&screenRtc=1" : "/api/screens/status?includeWindows=1"));
+    return screenStatusSchema.parse(await this.screenRequest(this.state.screenUdpBoostAvailable ? "/api/screens/status?includeWindows=1&includeUdpStatus=1&screenRtc=1&includeScreenUdpRoute=1" : "/api/screens/status?includeWindows=1"));
   }
   async screenConfigure(raw: ScreenConfigure) {
     return this.duringMutation(async () => {
@@ -1783,7 +1784,13 @@ export class HubConnection {
     if (!route || !this.identity.hubPublicKey) throw new Error("screen_host_offline");
     const openStartMs = Date.now(), openMonoStart = performance.now();
     const rtc = canReceiveScreenRtc() && await screenViewerRtcAvailable();
-    const join = screenJoinSchema.parse(await this.screenRequest(`/api/screens/sessions?includeWindows=1${rtc ? "&screenRtc=1" : ""}`, { method: "POST", body: JSON.stringify(input) }));
+    const rtcHd = rtc && screenQualityProfile(input.quality).h264Only;
+    // Announce support for the HD negotiation contract. The receiver probes
+    // the actual dimensions after the first TCP picture, and only if the
+    // Host enabled UDP for this session. Old Hosts ignore the query flag.
+    const join = screenJoinSchema.parse(await this.screenRequest(
+      `/api/screens/sessions?includeWindows=1${rtcHd ? "&screenRtcHd=1" : ""}${rtc ? "&screenRtc=1&screenRtcRelayFirst=1" : ""}`,
+      { method: "POST", body: JSON.stringify(input) }));
     const openEndMs = Date.now(), openMonoRtt = Math.max(0, performance.now() - openMonoStart);
     const serverTimeOffsetMs = estimateServerTimeOffset(join.serverTime, openStartMs, openEndMs, openMonoRtt);
     if (this.closed || epoch !== this.httpEpoch || this.state.route?.url !== route.url) { void this.screenStop(join.session.id).catch(() => undefined); throw new Error("screen_route_changed"); }

@@ -72,22 +72,31 @@ For a new relay, choose one of these screen transport modes:
 - **TCP + experimental screen UDP.** Pass `--screen-udp <VPS public IPv4>`
   or set `relay.screenUdp`. The installer adds IPv4 UDP on the shared tunnel
   port. Allow that UDP port in the VPS cloud security group as well. The
-  existing mTLS tunnel and each host's HTTPS port still use TCP. Compatible
-  endpoints can negotiate UDP at 720p/1080p. 2K and Up to 3K currently use TCP.
+  existing mTLS tunnel and each host's HTTPS port still use TCP. Viewers keep
+  their HTTPS address and pairing and enter no UDP port.
 
-An interactive apply asks before opening SSH when there is no transport flag or
-`relay.screenUdp` setting. Choose 2 to enter the VPS public IPv4 address, or
-press q, Ctrl+C or Ctrl+D to cancel before deployment. Redirected input or
-output, dry run, `--json`, an explicit transport flag and saved `relay.screenUdp`
-all skip the prompt. Without a selection or saved setting, non-interactive apply
-uses TCP. When redeploying, use the existing deployment file. Pass
-`--tcp-only` to skip the prompt on a terminal redeploy of an existing TCP
-configuration. A saved UDP setting and its pilot allowlist are retained.
-`--tcp-only` rejects that configuration so it cannot disable UDP by accident.
+All qualities use the same **UDP boost (experimental)** checkbox, off by default.
+Compatible endpoints can negotiate UDP at 720p/1080p. 2K and Up to 3K also need
+the separate HD UDP media capability on both the Host and viewer
+([#307](https://github.com/cloveric/tarobird/pull/307)). Those qualities use
+H.264 over TCP when either endpoint lacks that capability or UDP fails.
+
+With neither a transport flag nor `relay.screenUdp`, apply first checks the
+VPS over read-only SSH and preserves an existing TCP or UDP preference.
+Only a fresh interactive install asks. Choose 2 to enter the VPS public IPv4
+address or press q, Ctrl+C or Ctrl+D to cancel before applying. A fresh
+non-interactive install defaults to TCP. Reuse the existing deployment file
+and certificates on upgrade. `--screen-udp` with an address alone retains an
+existing pilot allowlist. `--tcp-only` requires a file without `relay.screenUdp`.
+If the inherited preference changes before apply, review the current setting
+and rerun deployment to generate a fresh plan.
 
 Add `--human` to dry run or apply for a readable plan or receipt.
-Dry run defaults to JSON and reports the planned
-`screenTransport` and ports. Apply preserves the legacy stdout by default.
+Dry run defaults to JSON and reports the local plan's `screenTransport` and
+ports. If the mode depends on an installed VPS preference,
+`screenTransportResolved` is `false` and `screenTransport` shows only the
+fresh-install default for compatibility. Human output labels the mode
+unknown offline. Apply preserves the legacy stdout by default.
 Use `--json` on apply for a single JSON document with the validated relay health
 and `screenUdp` evidence. `screenUdp.configured` records the applied setting.
 `screenUdp.reachableFromOperator` is true for a correlated STUN reply, false
@@ -115,6 +124,29 @@ service enablement/running states, firewall and previous peer-relay port setting
 operator inspection. Only a successful systemd check plus health response produces
 the deployment receipt. `connected: false` means the relay process is healthy but
 the Mac has not established its tunnel; it does not claim end-to-end connectivity.
+
+### Relay process recovery
+
+The dedicated installer manages `tarocub-relay-health.timer` for
+`tarocub-relay.service`. Apply with the existing deployment file and
+certificates to update this watchdog in place. Updating only its files does not
+restart the relay. An existing timer's enablement and running state are
+preserved. A missing timer is installed and started.
+
+The watchdog verifies that the active, enabled relay process owns its configured
+IPv4 loopback health listener. Three consecutive failed probes of the same
+service invocation can queue one restart. It rearms after a successful local
+health response. A disconnected Host or unavailable screen UDP does not trigger
+recovery. If the listener or process ownership cannot be verified, inspect the
+instance instead of relying on automatic recovery.
+
+For maintenance, stop both `tarocub-relay-health.timer` and
+`tarocub-relay-health.service`. Start the timer again when maintenance is
+complete and the local relay responds.
+
+For an existing manual `tarobot-relay.service` or a separately named instance,
+use [the per-instance watchdog](vps-relay-manual.md#add-a-watchdog-to-an-existing-relay).
+That command does not run the dedicated deployer.
 
 This is a **dedicated VPS** installer: its own nftables table drops other new
 inbound traffic while allowing the current SSH server port, public/tunnel ports,

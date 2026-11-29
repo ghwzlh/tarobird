@@ -1932,7 +1932,9 @@ export class HubServer {
     if (method === "run.write") { await new RunJournal(this.store).write(botId, params); return null; }
     if (method === "run.scope.write") { await new RunJournal(this.store).writeScoped(botId, params); return null; }
     if (method === "publish") {
-      const message = await this.store.publishBotMessage(botId, botPublishSchema.parse(params), (blocks, previous) => { if (blocks.some(block => block.type === "card" && block.extra?.widget !== undefined && !previous.some(old => JSON.stringify(old) === JSON.stringify(block)))) this.widgetSettings.assertEnabled(); });
+      const input = botPublishSchema.parse(params);
+      const message = await this.store.publishBotMessage(botId, input, (blocks, previous) => { if (blocks.some(block => block.type === "card" && block.extra?.widget !== undefined && !previous.some(old => JSON.stringify(old) === JSON.stringify(block)))) this.widgetSettings.assertEnabled(); });
+      if (input.runPlanRefresh) return message;
       // A receipt may precede the final run-card publication; settle again here.
       await this.settleDiscussion(() => this.groupDiscussions.published(botId, message));
       this.trackTask(this.crossHostGroups.onBotMessagePublished(botId, message).catch(() => this.options.onWarning?.("cross_host_reply_forward_failed")));
@@ -2313,9 +2315,13 @@ export class HubServer {
       // `includeWindows=1`: this client can read a Windows desktop. Older ones parse the reply strictly as a Mac's.
       // `includeUdpStatus=1`: this client can read `udpStatus` and `policy.udpBoost`. Older ones parse the reply strictly.
       const screenViewer = {
+        rtcHd: url.searchParams.get("screenRtcHd") === "1",
         windows: url.searchParams.get("includeWindows") === "1",
         udpStatus: url.searchParams.get("includeUdpStatus") === "1",
+        udpRelaySelection: url.searchParams.get("includeScreenUdpRoute") === "1",
         rtc: url.searchParams.get("screenRtc") === "1",
+        rtcRelayFirst: url.searchParams.get("screenRtcRelayFirst") === "1",
+        relayId: /^relay:([^:]+):/.exec(source)?.[1],
         route: this.screenRouteFromSource(source),
       };
       if (route === "/api/screens/status" && req.method === "GET") { await reply(200, await this.remoteScreen.status(session, screenViewer)); return; }

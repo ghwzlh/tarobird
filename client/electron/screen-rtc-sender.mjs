@@ -1,4 +1,5 @@
-import { screenRtcCodecs, screenRtcConfiguration, screenRtcGather } from '../../src/client-protocol/screen-rtc-browser.ts';
+import { screenRtcCodecs, screenRtcConfiguration, screenRtcGather, screenRtcHdSupported } from '../../src/client-protocol/screen-rtc-browser.ts';
+import { SCREEN_RTC_HD_MAX_FPS } from '../../src/client-protocol/screen-rtc.ts';
 
 const SEND_META_EVERY_MS = 40;
 
@@ -14,6 +15,8 @@ export class ScreenRtcSender {
     this.perf = perf;
     this.encode = encode;
     this.profile = profile;
+    this.hd = profile.h264Only;
+    this.maxFps = this.hd ? Math.min(profile.fps, SCREEN_RTC_HD_MAX_FPS) : profile.fps;
     this.canvas = new OffscreenCanvas(encode.width, encode.height);
     this.context = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
     this.timestamps = new Map();
@@ -26,6 +29,9 @@ export class ScreenRtcSender {
   async open() {
     const { RTCPeerConnection, MediaStreamTrackGenerator, MediaStream, TransformStream } = this.env;
     const { mode, ice, sessionId, nonce, sdp } = this.command;
+    if (this.hd && !await screenRtcHdSupported('encoding', this.encode.width, this.encode.height, this.profile.bitrate, this.maxFps, this.abort.signal))
+      throw new Error('screen_rtc_codec_unavailable');
+    this.abort.signal.throwIfAborted();
     const peer = this.peer = new RTCPeerConnection({ ...screenRtcConfiguration(mode, ice), encodedInsertableStreams: true });
     this.track = new MediaStreamTrackGenerator({ kind: 'video' });
     this.track.contentHint = 'text';
@@ -56,8 +62,9 @@ export class ScreenRtcSender {
     const params = sender.getParameters();
     if (params.encodings.length) {
       params.encodings[0].maxBitrate = this.profile.bitrate;
-      params.encodings[0].maxFramerate = this.profile.fps;
-      params.degradationPreference = 'maintain-framerate';
+      params.encodings[0].maxFramerate = this.maxFps;
+      if (this.hd) params.encodings[0].scaleResolutionDownBy = 1;
+      params.degradationPreference = this.hd ? 'maintain-resolution' : 'maintain-framerate';
       await sender.setParameters(params);
     }
     this.abort.signal.throwIfAborted();
@@ -68,7 +75,14 @@ export class ScreenRtcSender {
     if (!this.writer || this.abort.signal.aborted || this.writing || this.peer?.connectionState !== 'connected') return;
     // Some WebRTC encoders store presentation time in whole milliseconds.
     // Give each sample a unique timestamp that survives either precision.
-    const timestamp = Math.max((this.lastTimestamp ?? 0) + 1000, Math.floor(this.perf()) * 1000);
+    const now = this.perf();
+    if (this.hd) {
+      const { width, height } = frame.visibleRect;
+      if (width < this.encode.width || height < this.encode.height) { this.fail(); return; }
+      if (now - (this.lastSampleAt ?? -Infinity) < 1000 / this.maxFps - 2) return;
+      this.lastSampleAt = now;
+    }
+    const timestamp = Math.max((this.lastTimestamp ?? 0) + 1000, Math.floor(now) * 1000);
     this.lastTimestamp = timestamp;
     // A native capture VideoFrame carries Chromium's reference_time side
     // data even when cloned with a different timestamp. Drawing onto the

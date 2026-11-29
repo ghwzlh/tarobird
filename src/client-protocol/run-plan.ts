@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { runEntrySchema, type RunEntry, type RunSummary } from "./run.js";
+import { nativeRun, runEntrySchema, type RunEntry, type RunSummary } from "./run.js";
+import type { Message } from "./index.js";
 
 export const MAX_RUN_PLAN_ITEMS = 50;
 export const MAX_RUN_PLAN_ITEM_CHARS = 320;
@@ -143,12 +144,14 @@ export function publicPlanPreview(entries: readonly RunEntry[], run: RunSummary)
     const parsed = runEntrySchema.safeParse(entry);
     if (!parsed.success || parsed.data.status === "error" || parsed.data.revision > run.revision) continue;
     const plan = parseRunPlan(parsed.data.input);
-    if (!plan.items.length) continue;
+    // Confirmed native snapshots replace the current checklist, including an
+    // empty list after the last item was removed.
+    if (!plan.items.length && parsed.data.name !== "native-todo") continue;
     if (!best || parsed.data.revision > best.revision || (parsed.data.revision === best.revision && parsed.data.seq > best.seq)) {
       best = { revision: parsed.data.revision, seq: parsed.data.seq, plan };
     }
   }
-  if (!best) return;
+  if (!best?.plan.items.length) return;
   return {
     version: 1 as const,
     runId: run.id,
@@ -168,4 +171,23 @@ export function runPlanPreview(block: { extra?: Record<string, unknown> }, run: 
   if (block.extra?.scopedRun !== undefined) return;
   const parsed = runPlanPreviewSchema.safeParse(block.extra?.nativeRunPlan);
   return parsed.success && parsed.data.runId === run.id && parsed.data.revision === run.revision ? parsed.data : undefined;
+}
+
+export const RUN_PLAN_ACTIVITY = "nativeRunPlanActivity";
+const runPlanActivitySchema = z.object({
+  messageId: z.string(),
+  runId: z.string(),
+  revision: z.number().int().nonnegative(),
+  contentSeq: z.number().int().nonnegative(),
+  contentAt: z.number().int().nonnegative(),
+}).strict();
+
+/** Hub-stamped original list activity for a checklist-only card revision. */
+export function runPlanActivity(message: Pick<Message, "id" | "blocks" | "authorType" | "status">) {
+  if (message.authorType !== "bot" || message.status !== "complete" || message.blocks.length !== 1) return;
+  const block = message.blocks[0];
+  if (block?.type !== "card" || block.extra?.scopedRun !== undefined) return;
+  const run = nativeRun(block);
+  const marker = runPlanActivitySchema.safeParse(block.extra?.[RUN_PLAN_ACTIVITY]);
+  if (run?.phase === "done" && marker.success && marker.data.messageId === message.id && marker.data.runId === run.id && marker.data.revision === run.revision) return marker.data;
 }

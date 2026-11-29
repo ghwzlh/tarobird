@@ -1,3 +1,5 @@
+import type { RunPlanItem } from "../client-protocol/run-plan.js";
+import { hostT } from "../locales/index.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
@@ -14,7 +16,7 @@ import {
 import { ENGINE_DEFAULT_INACTIVITY_TIMEOUT_MS } from "./engine-timeouts.js";
 import type { SteeringApplication } from "../client-protocol/steering-outcome.js";
 import type { Locale } from "../runtime/locale.js";
-import { decodePiModel, PI_THINKING_LEVELS } from "./pi-models.js";
+import { decodePiModel } from "./pi-models.js";
 import { piLabelAnswer, piQuestionSelection, piQuestionText } from "./pi-question-identity.js";
 import { parsePiSlashCommand } from "./pi-rpc-protocol.js";
 import { piQuestionWithDetail, piSkippedImagesNotice, type PiSkippedImageReason } from "./pi-turn-mapper.js";
@@ -35,7 +37,7 @@ import type {
   OmpBtwRecord, OmpExtensionUiRequest, OmpGoalModeState, OmpGoalRecord, OmpGoalUpdatedFrame,
   OmpHostToolCallFrame, OmpHostToolCancelFrame, OmpPromptResultFrame, OmpSessionEntry,
   OmpSessionEvent, OmpSessionState, OmpSlashCommand, OmpSubagentEventFrame,
-  OmpSubagentLifecycleFrame, OmpSubagentProgressFrame, OmpSubagentSummary,
+  OmpSubagentLifecycleFrame, OmpSubagentProgressFrame, OmpSubagentSummary, OmpThinkingSelector,
 } from "./omp-rpc-protocol.js";
 import type { PiImageContent } from "./pi-rpc-protocol.js";
 import type { RunScope } from "../client-protocol/run.js";
@@ -132,7 +134,7 @@ interface OmpWorker {
   bridgeHostToolsKey?: string;
   state: OmpSessionState;
   initialModel?: { provider: string; modelId: string };
-  initialThinkingLevel?: string;
+  initialThinkingLevel?: OmpThinkingSelector;
   appliedModelOverride: boolean;
   appliedEffortOverride: boolean;
   queue: { steering: string[]; followUp: string[] };
@@ -156,6 +158,10 @@ interface OmpWorker {
 const DEFAULT_CANCEL_GRACE_MS = 5_000;
 const DEFAULT_IDLE_WORKER_TTL_MS = 15 * 60_000;
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 60_000;
+function ompThinkingSelector(state: OmpSessionState): OmpThinkingSelector {
+  return state.configuredThinkingLevel ?? state.thinkingLevel ?? "inherit";
+}
+
 const OMP_EMPTY_HISTORY_HEAD = "omp:empty";
 const EDITOR_PREFILL_LIMIT = 16_000;
 const SESSION_GRANT_LIMIT = 128;
@@ -464,6 +470,32 @@ function formatSubagentProgress(payload: OmpSubagentProgressFrame["payload"]): s
   return undefined;
 }
 
+const OMP_COMPACTION_NOOP = new Set([
+  "Nothing to compact (session too small)",
+  "Nothing to compact (session too small or already rolled over)",
+  "Already compacted",
+]);
+
+function confirmedOmpTodo(result: unknown): RunPlanItem[] | undefined {
+  if (!result || typeof result !== "object" || !("details" in result) || ("isError" in result && result.isError === true)) return;
+  const details = result.details;
+  if (!details || typeof details !== "object" || !("phases" in details) || !Array.isArray(details.phases)) return;
+  if (!("storage" in details) || details.storage !== "session" && details.storage !== "memory") return;
+  const items: RunPlanItem[] = [];
+  for (const phase of details.phases) {
+    if (!phase || typeof phase.name !== "string" || !Array.isArray(phase.tasks)) return;
+    for (const task of phase.tasks) {
+      if (!task || typeof task.content !== "string" || !task.content.trim()) return;
+      // Dropped tasks are no longer part of the actionable checklist. Keep
+      // their native outcome in the actual tool result, never as completed.
+      if (task.status === "abandoned") continue;
+      if (task.status !== "pending" && task.status !== "in_progress" && task.status !== "completed") return;
+      items.push({ content: task.content, status: task.status });
+    }
+  }
+  return items;
+}
+
 /**
  * oh-my-pi (`omp --mode rpc-ui`) engine adapter aligned with Codex, Claude Code, and Pi.
  */
@@ -531,7 +563,8 @@ export class OmpRpcAdapter implements CodexAdapter {
   private updateAdvertisedCommands(commands: OmpSlashCommand[] | undefined): void {
     if (!Array.isArray(commands)) return;
     this.cachedCommands = commands
-      .filter((c): c is OmpSlashCommand => !!c && typeof c.name === "string" && c.name.trim().length > 0)
+      .filter((c): c is OmpSlashCommand => !!c && typeof c.name === "string" && c.name.trim().length > 0
+        && (c.name.trim().toLowerCase() !== "fast" || c.source === "builtin"))
       .map(c => ({
         name: c.name.trim(),
         description: c.description?.trim() || c.source || "",
@@ -770,9 +803,7 @@ export class OmpRpcAdapter implements CodexAdapter {
         if (worker.state.model?.provider && worker.state.model?.id) {
           worker.initialModel = { provider: worker.state.model.provider, modelId: worker.state.model.id };
         }
-        if (typeof worker.state.thinkingLevel === "string" && worker.state.thinkingLevel) {
-          worker.initialThinkingLevel = worker.state.thinkingLevel;
-        }
+        worker.initialThinkingLevel = ompThinkingSelector(worker.state);
         if (worker.state.goal !== undefined) {
           worker.lastGoal = unwrapOmpGoal(worker.state.goal).record;
         }
@@ -971,43 +1002,41 @@ export class OmpRpcAdapter implements CodexAdapter {
 
   private async syncConfigToWorker(worker: OmpWorker, runtime: { model?: string; effort?: EffortLevel }): Promise<void> {
     const { model, effort } = runtime;
-    if (effort) {
-      const errMsg = getEngineEffortValidationError("omp", effort, model);
-      if (errMsg) throw unsupportedEngineEffortError("omp", effort, model);
+    if (effort && getEngineEffortValidationError("omp", effort, model)) {
+      throw unsupportedEngineEffortError("omp", effort, model);
     }
 
+    if (effort || worker.appliedEffortOverride) worker.state = await worker.client.getState();
+    let setEffortWithModel = false;
     if (model) {
       const decoded = decodePiModel(model);
       if (!decoded) {
         throw new Error(`Invalid model selection: ${model} is not available in omp.`);
       }
       if (worker.state.model?.provider !== decoded.provider || worker.state.model?.id !== decoded.modelId) {
-        worker.state.model = await worker.client.setModel(decoded.provider, decoded.modelId, effort);
+        await worker.client.setModel(decoded.provider, decoded.modelId, effort);
+        worker.appliedModelOverride = true;
+        setEffortWithModel = Boolean(effort);
+        if (setEffortWithModel) worker.appliedEffortOverride = true;
+        worker.state = await worker.client.getState();
       }
       worker.appliedModelOverride = true;
     } else if (worker.appliedModelOverride) {
       if (worker.initialModel && (worker.state.model?.provider !== worker.initialModel.provider || worker.state.model?.id !== worker.initialModel.modelId)) {
-        worker.state.model = await worker.client.setModel(worker.initialModel.provider, worker.initialModel.modelId);
+        await worker.client.setModel(worker.initialModel.provider, worker.initialModel.modelId);
+        worker.state = await worker.client.getState();
       }
       worker.appliedModelOverride = false;
     }
 
-    if (effort) {
-      if (!(PI_THINKING_LEVELS as readonly string[]).includes(effort)) {
-        throw unsupportedEngineEffortError("omp", effort, model);
-      }
-      if (worker.state.thinkingLevel !== effort) {
-        await worker.client.setThinkingLevel(effort);
-        worker.state.thinkingLevel = effort as OmpSessionState["thinkingLevel"];
-      }
-      worker.appliedEffortOverride = true;
-    } else if (worker.appliedEffortOverride) {
-      if (worker.initialThinkingLevel && worker.state.thinkingLevel !== worker.initialThinkingLevel) {
-        await worker.client.setThinkingLevel(worker.initialThinkingLevel);
-        worker.state.thinkingLevel = worker.initialThinkingLevel as OmpSessionState["thinkingLevel"];
-      }
-      worker.appliedEffortOverride = false;
+    const target = effort ?? (worker.appliedEffortOverride ? worker.initialThinkingLevel : undefined);
+    if (target && !setEffortWithModel && ompThinkingSelector(worker.state) !== target) {
+      await worker.client.setThinkingLevel(target);
+      if (effort) worker.appliedEffortOverride = true;
+      // An acknowledgement alone cannot distinguish the requested effort from native normalization.
+      worker.state = await worker.client.getState();
     }
+    worker.appliedEffortOverride = Boolean(effort);
   }
 
   private async syncHostTools(worker: OmpWorker, sessionId: string, tools: AppPlatformTools | undefined): Promise<{ registered: boolean; toolNames: string[] }> {
@@ -1180,9 +1209,17 @@ export class OmpRpcAdapter implements CodexAdapter {
     if (this.destroyed) throw destroyedError();
     throwIfAborted(input.abortSignal);
 
-    const worker = await this.getOrStartWorker(sessionId, input.workspaceOverride, input.abortSignal);
-    if (this.destroyed || worker.closed) throw destroyedError();
+    // Check authorized owner-typed slash commands (never from Bot messages, cron, or turns with files).
+    const authored = input.files.length === 0 ? (input.authoredText ?? "").trim() : "";
+    const slashCmd = authored ? parsePiSlashCommand(authored) : undefined;
+    const fastInput = /^\/fast(?:[\s:]([\s\S]*))?$/i.exec(authored);
+    const nativeFast = fastInput !== null;
+    const worker = nativeFast
+      ? await this.ensureWorkerForExistingSession(sessionId, input.workspaceOverride, input.abortSignal)
+      : await this.getOrStartWorker(sessionId, input.workspaceOverride, input.abortSignal);
     throwIfAborted(input.abortSignal);
+    if (this.destroyed || worker?.closed) throw destroyedError();
+    if (!worker) return { sessionId, text: hostT(input.locale, "请先在当前对话发送一条消息，再使用 OMP Fast Mode。") };
     if (worker.activeTurn) {
       throw new Error("omp session already has an in-flight turn");
     }
@@ -1197,13 +1234,19 @@ export class OmpRpcAdapter implements CodexAdapter {
     if (this.destroyed || worker.closed) throw destroyedError();
     throwIfAborted(input.abortSignal);
 
-    // Check authorized owner-typed slash commands (never from Bot messages, cron, or turns with files).
-    const authored = input.files.length === 0 ? (input.authoredText ?? "").trim() : "";
-    const slashCmd = authored ? parsePiSlashCommand(authored) : undefined;
     if (slashCmd && slashCmd.name.toLowerCase() === "compact") {
       return this.runCompactTurn(worker, sessionId, input, slashCmd.args || undefined);
     }
-    const isAuthorizedOmpSlash = Boolean(slashCmd && this.isAdvertisedCommand(slashCmd.name));
+    if (nativeFast) {
+      // The global menu cache cannot prove what this bound worker exposes.
+      const { commands } = await worker.client.getAvailableCommands();
+      throwIfAborted(input.abortSignal);
+      if (this.destroyed || worker.closed) throw destroyedError();
+      if (!commands.some(command => command.name === "fast" && command.source === "builtin")) {
+        return { sessionId, text: hostT(input.locale, "当前 OMP 会话未提供 Fast Mode 命令。") };
+      }
+    }
+    const isAuthorizedOmpSlash = nativeFast || Boolean(slashCmd && this.isAdvertisedCommand(slashCmd.name));
 
     const modelAcceptsImages = Boolean(worker.state.model?.input?.includes("image"));
     const { images, extraFiles, skippedImages } = await prepareAttachments(input.files ?? [], modelAcceptsImages);
@@ -1221,7 +1264,10 @@ export class OmpRpcAdapter implements CodexAdapter {
     let promptText: string;
     if (isAuthorizedOmpSlash) {
       // Send authorized omp slash command bare so omp dispatches it instead of reading private instructions prefix.
-      promptText = authored;
+      // Use the builtin's canonical spelling and separator so an invocation
+      // cannot fall through to model input as unrecognized prose.
+      const fastArgs = fastInput?.[1]?.trim();
+      promptText = nativeFast ? fastArgs ? `/fast ${fastArgs}` : "/fast" : authored;
     } else {
       const baseText = extraFiles.length > 0
         ? `${input.text}\n\nAttached files:\n${extraFiles.map(f => `- ${f}`).join("\n")}`
@@ -1373,7 +1419,19 @@ export class OmpRpcAdapter implements CodexAdapter {
         const text = turn.commandOutputs.join("\n").trim() || summary || fallback;
         turn.resolve({ sessionId, text });
       }, error => {
-        if (finishRpc()) turn.reject(error);
+        if (!finishRpc()) return;
+        if (!(error instanceof OmpRpcCommandError) || error.command !== "compact" || !OMP_COMPACTION_NOOP.has(error.message)) {
+          turn.reject(error);
+          return;
+        }
+        const id = turn.compactionId;
+        if (id) {
+          turn.compactionId = undefined;
+          void Promise.resolve().then(() => input.onEngineEvent?.({ type: "context_compaction", id, status: "skipped", sessionId })).catch(() => {});
+        }
+        const text = hostT(input.locale, error.message === "Already compacted"
+          ? "当前会话已经压缩，没有新的内容可压缩。" : "当前会话没有足够的内容可压缩。");
+        turn.resolve({ sessionId, text });
       });
       return await completion;
     } catch (error) {
@@ -2154,6 +2212,10 @@ export class OmpRpcAdapter implements CodexAdapter {
         ...(output !== undefined ? { output } : {}),
         isError: event.isError === true,
       });
+      if (event.toolName === "todo" && event.isError !== true && !event.parentToolCallId) {
+        const todos = confirmedOmpTodo(event.result);
+        if (todos) void emit?.({ type: "plan_update", todos, sessionId: worker.sessionKey });
+      }
       return;
     }
     if (event.type === "command_output") {
@@ -2178,11 +2240,13 @@ export class OmpRpcAdapter implements CodexAdapter {
       if (turn) { turn.compactionId = undefined; turn.compactionStartedAt = undefined; }
       worker.compactionId = undefined;
       worker.compactionStartedAt = undefined;
+      const skipped = event.type === "manual_compaction_end" && !event.aborted && event.skipped === true
+        && typeof event.errorMessage === "string" && OMP_COMPACTION_NOOP.has(event.errorMessage);
       const failed = Boolean(event.aborted || (typeof event.errorMessage === "string" && event.errorMessage.trim()));
       void emit?.({
         type: "context_compaction",
         id,
-        status: failed ? "failed" : "completed",
+        status: skipped ? "skipped" : failed ? "failed" : "completed",
         ...(startedAt ? { durationMs: Math.max(0, Date.now() - startedAt) } : {}),
         sessionId: worker.sessionKey,
       });

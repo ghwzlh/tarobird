@@ -19,6 +19,19 @@ Although `oh-my-pi` originated as a fork of Pi (`badlogic/pi-mono`), its JSONL R
 | Slash command discovery | `get_commands` (`RpcSlashCommand[]`) | `get_available_commands` + `available_commands_update` (richer builtins/custom/MCP/file catalog). |
 | Tool & extension UI | `extension_ui_request` (`select`, `confirm`, `input`, `editor`) | `--mode rpc-ui` enables `ask` (opt-in via `set_ask_dialog`) and `form` (HTML form for `ask` tool) alongside `select`, `confirm`, `input`, `editor`, `cancel`, `notify`, `setStatus`, `setWidget`, `open_url`. |
 
+## Bot model and effort
+
+Bot creation, the composer, Bot settings, and active `/effort` selections use
+the same native model catalog. Each provider/model pair advertises its active
+efforts in `thinking.efforts`. OMP accepts `off` as an explicit selector.
+`/effort default` clears the Bot override, so OMP can use its own session
+selector, including native `auto`.
+
+Bot effort changes apply at the next turn. OMP can normalize a request against
+the active model or a session ceiling. TaroBird keeps the requested Bot value in
+its configuration and reads the native session's configured selector and
+effective level separately.
+
 ## Capability Alignment with Codex & Claude Code
 
 Every capability `omp` natively exposes is wired to TaroBird's shared `CodexAdapter` contract; capabilities `omp` itself does not expose (such as account quota RPC) are explicitly reported as unsupported instead of fabricated:

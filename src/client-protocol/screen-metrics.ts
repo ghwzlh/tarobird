@@ -21,6 +21,11 @@ export const SCREEN_UDP_REASON_CODES = [
 ] as const;
 export type ScreenUdpReasonCode = (typeof SCREEN_UDP_REASON_CODES)[number];
 
+const SCREEN_UDP_RELAY_MODES = ["ingress", "auto", "explicit", "configured"] as const;
+const SCREEN_UDP_RELAY_FAILURES = ["unavailable", "ambiguous", "explicit_unavailable"] as const;
+export type ScreenUdpRelayMode = (typeof SCREEN_UDP_RELAY_MODES)[number];
+export type ScreenUdpRelayFailure = (typeof SCREEN_UDP_RELAY_FAILURES)[number];
+
 export const screenUdpStatusSchema = z.object({
   enabled: z.boolean(),
   state: z.enum(["disabled", "connected", "fallback_tcp"]),
@@ -28,6 +33,7 @@ export const screenUdpStatusSchema = z.object({
   tcpRoute: z.enum(SCREEN_TCP_ROUTES).optional(),
   reasonCode: z.enum(SCREEN_UDP_REASON_CODES).optional(),
   detail: z.string().max(240).optional(),
+  relaySelection: z.enum([...SCREEN_UDP_RELAY_MODES, ...SCREEN_UDP_RELAY_FAILURES]).optional(),
 }).strict();
 export type ScreenUdpStatus = z.infer<typeof screenUdpStatusSchema>;
 

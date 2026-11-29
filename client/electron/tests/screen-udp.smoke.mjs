@@ -14,7 +14,7 @@ import { HubServer } from '../../../src/hub/server.ts';
 import { startHubControl } from '../../../src/hub/service.ts';
 import { deviceProof, hashSecret } from '../../../src/hub/auth.ts';
 import { screenConfigureText } from '../../../src/client-protocol/remote-screen.ts';
-import { SCREEN_RTC_SEQUENCE_START, screenRtcOfferText } from '../../../src/client-protocol/screen-rtc.ts';
+import { SCREEN_RTC_SEQUENCE_START, SCREEN_RTC_HD_FEATURE, screenRtcOfferText } from '../../../src/client-protocol/screen-rtc.ts';
 import { deviceActionProofText } from '../../../src/client-protocol/device-actions.ts';
 import { RelayServer } from '../../../src/relay/server.ts';
 import { RelayTunnel } from '../../../src/relay/tunnel.ts';
@@ -24,17 +24,52 @@ import { isolatedRoot } from '../isolation.mjs';
 import { helperEnvironment } from '../helper-rpc.mjs';
 
 const { values } = parseArgs({ options: { lab: { type: 'string' }, electron: { type: 'string' }, browser: { type: 'string' }, mode: { type: 'string' },
-  'before-confirm': { type: 'string' } } });
+  'before-confirm': { type: 'string' }, quality: { type: 'string' }, 'legacy-peer': { type: 'string' }, 'no-hd-encoder': { type: 'boolean' }, 'udp-disabled': { type: 'boolean' }, 'deny-all-udp': { type: 'boolean' },
+  'sustain-seconds': { type: 'string' }, 'disable-while-playing': { type: 'boolean' }, 'stall-hd-decoder': { type: 'boolean' }, 'retry-hd-probes': { type: 'boolean' } } });
 if (!values.lab || !values.electron || !['chromium', 'webkit'].includes(values.browser ?? 'chromium') || !['relay', 'lan'].includes(values.mode ?? 'relay')) throw new Error('usage: --lab <private .noindex dir> --electron <executable> [--browser chromium|webkit] [--mode relay|lan]');
 const mode = values.mode ?? 'relay', engine = values.browser ?? 'chromium';
-const beforeConfirm = values['before-confirm'];
+const beforeConfirm = values['before-confirm'], quality = values.quality, legacy = values['legacy-peer'];
+if (quality && (!['qhd', 'sharp'].includes(quality) || beforeConfirm)) throw new Error('--quality requires qhd or sharp and cannot combine with --before-confirm');
+if (legacy && (!quality || !['viewer', 'target'].includes(legacy))) throw new Error('--legacy-peer requires an HD quality and viewer or target');
+const noHdEncoder = values['no-hd-encoder'];
+if (noHdEncoder && (!quality || legacy)) throw new Error('--no-hd-encoder requires an HD quality without a legacy peer');
+const udpDisabled = values['udp-disabled'], denyAllUdp = values['deny-all-udp'], duration = Number(values['sustain-seconds'] ?? 0);
+if ([legacy, noHdEncoder, udpDisabled, denyAllUdp].filter(Boolean).length > 1 || (udpDisabled || denyAllUdp || duration) && !quality)
+  throw new Error('HD negative cases require --quality and only one failure mode');
+if (!Number.isInteger(duration) || duration < 0 || duration > 120) throw new Error('--sustain-seconds must be between 0 and 120');
+const disableWhilePlaying = values['disable-while-playing'];
+if (disableWhilePlaying && (!quality || mode !== 'relay' || legacy || noHdEncoder || udpDisabled || denyAllUdp))
+  throw new Error('--disable-while-playing requires an HD relay session with UDP enabled');
+const stallHdDecoder = values['stall-hd-decoder'] === true;
+if (stallHdDecoder && (!quality || legacy || noHdEncoder || denyAllUdp || disableWhilePlaying))
+  throw new Error('--stall-hd-decoder requires an HD session without another injected UDP failure');
+const retryHdProbes = values['retry-hd-probes'] === true;
+if (retryHdProbes && (!quality || [legacy, noHdEncoder, udpDisabled, denyAllUdp, stallHdDecoder].some(Boolean)))
+  throw new Error('--retry-hd-probes requires HD UDP without another injected failure');
+const encoderProbeScript = noHdEncoder
+  ? "Object.defineProperty(navigator.mediaCapabilities, 'encodingInfo', { value: async () => ({ supported: false }) });"
+  : retryHdProbes ? `{
+    const capabilities = navigator.mediaCapabilities;
+    const encodingInfo = capabilities.encodingInfo.bind(capabilities);
+    let timedOut = false;
+    capabilities.encodingInfo = config => {
+      if (config.type === 'webrtc' && !timedOut) {
+        timedOut = true;
+        return new Promise(() => {});
+      }
+      return encodingInfo(config);
+    };
+  }` : '';
+const prepareModes = [];
+const [expectedWidth, expectedHeight] = quality === 'qhd' ? [2560, 1440] : quality === 'sharp' ? [3072, 1920] : [640, 360];
 if (beforeConfirm && (mode !== 'relay' || !['drop', 'timeout'].includes(beforeConfirm))) throw new Error('--before-confirm requires relay mode and drop or timeout');
 const run = await mkdtemp(path.join(await isolatedRoot(values.lab), 'screen-udp-'));
 const app = path.join(run, 'app'), capture = path.join(app, 'screen-capture'), hostDir = path.join(run, 'hub');
 const here = path.dirname(fileURLToPath(import.meta.url)), electronDir = path.dirname(here);
 await mkdir(capture, { recursive: true });
 await Promise.all([
-  build({ entryPoints: [path.join(electronDir, 'screen-capture-page.mjs')], outfile: path.join(capture, 'capture.js'), bundle: true, format: 'iife', platform: 'browser', target: 'chrome140' }),
+  build({ entryPoints: [path.join(electronDir, 'screen-capture-page.mjs')], outfile: path.join(capture, 'capture.js'), bundle: true, format: 'iife', platform: 'browser', target: 'chrome140',
+    ...(encoderProbeScript ? { banner: { js: encoderProbeScript } } : {}) }),
   build({ entryPoints: [path.join(electronDir, 'screen-capture-preload.mjs')], outfile: path.join(app, 'capture-preload.cjs'), bundle: true, format: 'cjs', platform: 'node', external: ['electron'] }),
   build({ entryPoints: [path.join(here, 'screen-udp-smoke-main.mjs')], outfile: path.join(app, 'main.mjs'), bundle: true, format: 'esm', platform: 'node',
     external: ['electron'], banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' } }),
@@ -60,7 +95,7 @@ const wait = async (f, ms = 8000) => {
     await new Promise(resolve => setTimeout(resolve, 30));
   }
 };
-let relay, tunnel, web, hub, child, browser, stop, join, viewer, tamperDenied;
+let relay, tunnel, web, hub, child, browser, stop, join, viewer, tamperDenied, rejectedEncoderOffer = false;
 const postHub = (body, token) => fetch(hub.url + '/api/screens/rtc', {
   method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(body),
 });
@@ -81,6 +116,10 @@ try {
         return json(res, 200, sign(null, deviceProof(join.session.deviceId, value.nonce, digest), viewer.privateKey).toString('base64'));
       }
       if (req.url === '/signal') {
+        if (value.type === 'prepare') {
+          prepareModes.push(value.mode);
+          if (denyAllUdp && ['lan', 'tailscale'].includes(value.mode)) return json(res, 503, { error: 'screen_rtc_candidate_unavailable' });
+        }
         // The timeout case lets the Hub retire the attempt even if its peer
         // cannot deliver the best-effort close request.
         if (beforeConfirm === 'timeout' && value.type === 'close') return json(res, 503, {});
@@ -89,6 +128,7 @@ try {
           tamperDenied = (await postHub({ ...value, sdp: altered }, viewer.token)).status;
         }
         const result = await postHub(value, viewer.token);
+        if (noHdEncoder && value.type === 'offer' && result.status === 409 && (await result.clone().json()).error === 'screen_rtc_answer_unavailable') rejectedEncoderOffer = true;
         if (!result.ok) console.error('signal', value.type, value.mode, result.status, await result.clone().text());
         return json(res, result.status, await result.json());
       }
@@ -98,7 +138,8 @@ try {
   await new Promise(resolve => web.listen(0, '127.0.0.1', resolve));
   const webUrl = 'http://127.0.0.1:' + web.address().port;
   hub = await HubServer.start({ stateDir: hostDir, origins: [webUrl], screenUdpRelay: {
-    endpoint: () => tunnel?.screenUdpEndpoint, lease: () => tunnel?.screenUdpLease() ?? Promise.resolve(undefined),
+    endpoint: () => denyAllUdp ? undefined : tunnel?.screenUdpEndpoint,
+    lease: () => denyAllUdp ? Promise.resolve(undefined) : tunnel?.screenUdpLease() ?? Promise.resolve(undefined),
   } });
   let withheld = 0;
   if (beforeConfirm) {
@@ -119,26 +160,56 @@ try {
   await hub.enrollLocalController(deviceFields(owner)); await enrollTrusted(hub.auth, paired); await enrollTrusted(hub.auth, stranger);
   const local = await loginFor(hub.auth, owner), remote = await loginFor(hub.auth, paired), outsider = await loginFor(hub.auth, stranger);
   viewer = { ...paired, ...remote };
-  const config = { operation: 'screen.configure', expectedRevision: 0, enabled: true, udpBoost: true, requestId: randomUUID(),
+  const config = { operation: 'screen.configure', expectedRevision: 0, enabled: true, ...(udpDisabled ? {} : { udpBoost: true }), requestId: randomUUID(),
     grants: [{ deviceId: paired.deviceId, publicKey: paired.publicKey, permission: 'control' }] };
-  const proof = await hub.auth.prepareDeviceAction({ operation: 'screen-grant', target: hashSecret(screenConfigureText(config)) }, local.token, local.session);
-  await hub.remoteScreen.configure(local.session, config, { nonce: proof.nonce, signature: sign(null, Buffer.from(deviceActionProofText(proof)), owner.privateKey).toString('base64') });
+  const savePolicy = async command => {
+    const proof = await hub.auth.prepareDeviceAction({ operation: 'screen-grant', target: hashSecret(screenConfigureText(command)) }, local.token, local.session);
+    return hub.remoteScreen.configure(local.session, command, { nonce: proof.nonce, signature: sign(null, Buffer.from(deviceActionProofText(proof)), owner.privateKey).toString('base64') });
+  };
+  await savePolicy(config);
+  const policy = (await hub.remoteScreen.status(local.session, { udpStatus: true })).policy;
+  if (Boolean(policy?.udpBoost) === Boolean(udpDisabled)) throw new Error('saved UDP preference does not match the fixture choice');
+  if (legacy === 'target') {
+    // Simulate the older target's negotiated feature list, on the same socket.
+    const register = hub.remoteScreen.registerService.bind(hub.remoteScreen);
+    hub.remoteScreen.registerService = (ticket, desktop, sink, features) =>
+      register(ticket, desktop, sink, features.filter(feature => feature !== SCREEN_RTC_HD_FEATURE));
+  }
   stop = await startHubControl(hostDir, () => ({ running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey }),
     () => {}, { screenServiceTicket: id => hub.remoteScreen.serviceTicket(id) });
-  child = spawn(values.electron, [app, hostDir], { env: helperEnvironment(), stdio: ['ignore', 'inherit', 'inherit'] });
+  child = spawn(values.electron, [app, hostDir, quality ?? 'balanced', ...(duration ? ['--sample-cpu'] : [])], { env: helperEnvironment(), stdio: ['ignore', 'inherit', 'inherit'] });
   let status;
   await wait(async () => {
     if (child.exitCode !== null || child.signalCode) throw new Error(`Electron target exited: ${child.exitCode ?? child.signalCode}`);
     return (status = await hub.remoteScreen.status(remote.session)).desktop;
   }, 14_000);
   const display = status.desktop.displays[0];
-  join = await hub.remoteScreen.open(remote.session, { desktopId: status.desktop.desktopId, displayId: display.id,
-    displayRevision: display.revision, requestId: randomUUID(), codecs: ['vp8', 'h264'] }, { rtc: true });
-  if (!join.rtc) throw new Error('target did not negotiate RTC support');
+  const query = 'screenRtc=1' + (quality && legacy !== 'viewer' ? '&screenRtcHd=1' : '');
+  const opened = await fetch(hub.url + '/api/screens/sessions?' + query, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + viewer.token },
+    body: JSON.stringify({ desktopId: status.desktop.desktopId, displayId: display.id, displayRevision: display.revision,
+      requestId: randomUUID(), ...(quality ? { quality, codecs: ['h264'] } : { codecs: ['vp8', 'h264'] }) }),
+  });
+  if (opened.status !== 201) throw new Error('screen session could not be opened');
+  join = await opened.json();
+  if (!!join.rtc === !!(legacy || udpDisabled)) throw new Error('unexpected RTC negotiation');
   const denied = await postHub({ type: 'prepare', sessionId: join.session.id, generation: join.session.generation, mode: 'relay' }, outsider.token);
   if (denied.status !== 403) throw new Error('ungranted device could reach signaling');
   browser = await (engine === 'webkit' ? webkit : chromium).launch();
   const page = await browser.newPage(engine === 'webkit' ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
+  if (quality) await page.addInitScript(({ width, height, stall, retry }) => {
+    const capabilities = navigator.mediaCapabilities, native = capabilities.decodingInfo.bind(capabilities);
+    window.hdDecodeProbes = [];
+    capabilities.decodingInfo = config => {
+      if (config.type !== 'webrtc') return native(config);
+      window.hdDecodeProbes.push({ width: config.video?.width, height: config.video?.height, paintedTcp: window.receipt?.tcpAcks > 0 });
+      if (stall || retry && window.hdDecodeProbes.length === 1) return new Promise(() => {});
+      // The fixture supports this orientation only. Its real browser decoder
+      // still has to accept and decode full-size frames in that orientation.
+      if (config.video?.width !== width || config.video?.height !== height) return Promise.resolve({ supported: false });
+      return native(config);
+    };
+  }, { width: expectedWidth, height: expectedHeight, stall: stallHdDecoder, retry: retryHdProbes });
   if (beforeConfirm) await page.addInitScript(() => {
     // Exercise the viewer's older WebKit feature surface in Chromium.
     delete AbortSignal.any;
@@ -147,15 +218,24 @@ try {
   });
   await page.addInitScript(() => {
     const native = window.RTCPeerConnection;
-    window.screenPeerStats = [];
+    window.screenSelectedStats = null;
     window.RTCPeerConnection = class extends native {
       constructor(config) {
         super(config);
         const timer = setInterval(() => {
           if (this.connectionState === 'closed') { clearInterval(timer); return; }
           void this.getStats().then(stats => {
-            window.screenPeerStats = Array.from(stats.values()).filter(s => ['transport', 'inbound-rtp', 'local-candidate', 'remote-candidate'].includes(s.type))
-              .map(({ type, kind, protocol, framesDecoded, dtlsState, candidateType }) => ({ type, kind, protocol, framesDecoded, dtlsState, candidateType }));
+            const inbound = [...stats.values()].find(s => s.type === 'inbound-rtp' && s.kind === 'video');
+            const transport = inbound && stats.get(inbound.transportId), pair = transport && stats.get(transport.selectedCandidatePairId);
+            if (!pair) return;
+            const candidate = id => {
+              const { protocol, candidateType } = stats.get(id) ?? {};
+              return { protocol, candidateType };
+            };
+            const { frameWidth, frameHeight, framesDecoded, bytesReceived, framesPerSecond, framesDropped = 0 } = inbound;
+            window.screenSelectedStats = { ice: pair.state, dtls: transport.dtlsState, local: candidate(pair.localCandidateId),
+              remote: candidate(pair.remoteCandidateId), codec: stats.get(inbound.codecId)?.mimeType,
+              frameWidth, frameHeight, framesDecoded, bytesReceived, framesPerSecond, framesDropped };
           });
         }, 200);
       }
@@ -163,9 +243,58 @@ try {
   });
   const pageErrors = [];
   page.on('pageerror', error => { pageErrors.push(error.message); console.error('viewer', error.message); });
-  await page.goto(webUrl + '/?mode=' + mode);
+  await page.goto(webUrl + '/?mode=' + (denyAllUdp ? 'all' : mode));
+  const sustain = async udp => {
+    if (!duration) return undefined;
+    const read = () => page.evaluate(useUdp => {
+      const { value, tcpAcks, udpReady } = window.receipt;
+      const live = window.screenSelectedStats;
+      return { at: Date.now(), connected: !!value.metrics?.udpConnected, width: value.width, height: value.height,
+        fresh: value.fresh, decoded: useUdp ? live?.framesDecoded : tcpAcks, confirmed: useUdp ? udpReady : tcpAcks,
+        bytes: useUdp ? live?.bytesReceived : undefined, dropped: live?.framesDropped, route: value.metrics?.route };
+    }, udp);
+    const samples = [await read()];
+    for (let second = 0; second < duration; second++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const curr = await read(), prev = samples.at(-1);
+      if (!curr.fresh || curr.connected !== udp || curr.width !== expectedWidth || curr.height !== expectedHeight
+        || !(curr.decoded > prev.decoded) || !(curr.confirmed > prev.confirmed) || (udp && !(curr.bytes > prev.bytes)))
+        throw new Error('HD stream did not sustain the expected route, frame progression and size: ' + JSON.stringify(curr));
+      samples.push(curr);
+    }
+    const first = samples[0], last = samples.at(-1), seconds = (last.at - first.at) / 1000;
+    const cpu = (await readFile(path.join(app, 'cpu.jsonl'), 'utf8')).trim().split('\n')
+      .map(line => JSON.parse(line)).filter(row => row.at >= first.at && row.at <= last.at);
+    if (cpu.length < duration - 1) throw new Error('insufficient isolated CPU samples');
+    const summary = field => ({
+      mean: +(cpu.reduce((sum, value) => sum + value[field], 0) / cpu.length).toFixed(2),
+      peak: +Math.max(...cpu.map(value => value[field])).toFixed(2),
+    });
+    const frames = last.decoded - first.decoded;
+    return { seconds, frames, fps: +(frames / seconds).toFixed(2), confirmed: last.confirmed - first.confirmed,
+      ...(udp ? { bytes: last.bytes - first.bytes, dropped: last.dropped - first.dropped } : {}),
+      progressingSamples: samples.length - 1, cpuSamples: cpu.length, captureCpuPercent: summary('captureCpu'), electronCpuPercent: summary('appCpu') };
+  };
   let report;
-  if (beforeConfirm) {
+  if (legacy || noHdEncoder || udpDisabled || denyAllUdp || stallHdDecoder) {
+    if (stallHdDecoder && !udpDisabled) await page.waitForFunction(() => window.receipt?.value?.rtcHdDecoderUnavailable);
+    if (noHdEncoder) await wait(() => rejectedEncoderOffer);
+    if (denyAllUdp) await wait(() => prepareModes.length >= 4);
+    const before = await page.evaluate(() => window.receipt?.tcpAcks ?? 0);
+    await page.waitForFunction(count => window.receipt?.tcpAcks >= count + 5, before);
+    await page.waitForFunction(() => window.receipt?.tcpAcks >= 5 && window.receipt.value?.fresh && window.receipt.value.metrics?.codec === 'h264');
+    const actual = await page.evaluate(() => ({ ...window.receipt, pixels: window.fixturePixels(), peer: window.screenSelectedStats }));
+    await page.waitForFunction(pixels => window.fixturePixels().some((value, i) => value !== pixels[i]), actual.pixels);
+    const continuity = await sustain(false);
+    const sessions = (await hub.remoteScreen.status(remote.session)).sessions;
+    if (actual.peer || actual.udpAcks || actual.closed || denied.status !== 403
+      || actual.value.width !== expectedWidth || actual.value.height !== expectedHeight || sessions.length !== 1 || sessions[0].id !== join.session.id
+      || (udpDisabled || legacy || stallHdDecoder) && prepareModes.length
+      || denyAllUdp && prepareModes.join(',') !== 'lan,tailscale,p2p,relay') throw new Error('HD TCP-only or fallback assertion failed');
+    report = { quality, legacy, ...(noHdEncoder ? { rejectedEncoderOffer } : {}), udpEnabled: Boolean(policy?.udpBoost), prepareModes,
+      tcpAcks: actual.tcpAcks, codec: actual.value.metrics.codec, width: actual.value.width, height: actual.value.height,
+      changedPixels: true, sameSession: true, udpNegotiated: !!join.rtc, continuity };
+  } else if (beforeConfirm) {
     await page.waitForFunction(() => window.receipt?.udpAcks > 0, undefined, { timeout: 20_000 });
     await wait(() => withheld > 0);
     const before = await page.evaluate(() => ({ ...window.receipt, pixels: window.fixturePixels() }));
@@ -200,7 +329,7 @@ try {
     try {
       await page.waitForFunction(() => window.receipt?.value?.metrics?.udpConnected && window.receipt?.udpAcks >= 5 && window.receipt?.value?.fresh, undefined, { timeout: 20_000 });
     } catch (error) {
-      console.error(JSON.stringify({ viewer: await page.evaluate(() => window.receipt), stats: await page.evaluate(() => window.screenPeerStats), relay: relay.status.screenUdp,
+      console.error(JSON.stringify({ viewer: await page.evaluate(() => window.receipt), stats: await page.evaluate(() => window.screenSelectedStats), relay: relay.status.screenUdp,
         hub: (await hub.remoteScreen.status(remote.session, { udpStatus: true })).udpStatus }));
       throw error;
     }
@@ -208,6 +337,19 @@ try {
     if (tamperDenied !== 403) throw new Error('a substituted DTLS fingerprint was accepted');
     const udp = await page.evaluate(() => ({ ...window.receipt, value: window.receipt.value }));
     const relayBytes = relay.status.screenUdp.hosts[0].bytesForwarded;
+    let hd;
+    if (quality) {
+      const previous = await page.evaluate(() => ({ peer: window.screenSelectedStats, pixels: window.fixturePixels() }));
+      await page.waitForFunction(sample => window.screenSelectedStats?.framesDecoded > sample.peer.framesDecoded
+        && window.screenSelectedStats?.bytesReceived > sample.peer.bytesReceived
+        && window.fixturePixels().some((value, i) => value !== sample.pixels[i]), previous);
+      hd = await page.evaluate(() => window.screenSelectedStats);
+      if (hd.frameWidth !== expectedWidth || hd.frameHeight !== expectedHeight || hd.codec !== 'video/VP8'
+        || hd.ice !== 'succeeded' || hd.dtls !== 'connected' || hd.local.protocol !== 'udp' || hd.remote.protocol !== 'udp'
+        || mode === 'relay' && (hd.local.candidateType !== 'relay' || hd.remote.candidateType !== 'relay')
+        || udp.value.width !== expectedWidth || udp.value.height !== expectedHeight || (udp.firstTcpAt > udp.firstUdpAt) || !udp.firstTcpAt)
+        throw new Error('full-size moving HD UDP picture was not proven');
+    }
     if (mode === 'relay' ? udp.value.metrics.route !== 'udp_vps_relay' || relayBytes <= 0
       : !['udp_lan_direct', 'udp_direct'].includes(udp.value.metrics.route)) throw new Error('selected route was not exercised');
     const status = async (query, token = viewer.token) => {
@@ -224,7 +366,9 @@ try {
     await page.waitForFunction(() => window.receipt.value?.controlling, undefined, { timeout: 5000 });
     await page.evaluate(() => window.viewer.input({ kind: 'move', x: .4, y: .5 }));
     await wait(() => access(path.join(app, 'synthetic-input')).then(() => true, () => false));
+    const continuity = await sustain(true);
     const before = await page.evaluate(() => window.receipt.tcpAcks);
+    let lossAt;
     if (mode === 'relay') {
       await page.evaluate(() => {
         const canvas = document.querySelector('canvas');
@@ -236,9 +380,17 @@ try {
           if (pixel[0] + pixel[1] + pixel[2] < 20) window.blackFrames++;
         }, 25);
       });
-      // Interrupt only the real UDP listener in this isolated process.
-      relay.screenUdp.close();
-      relay.screenUdp = undefined;
+      lossAt = await page.evaluate(() => (window.receipt.lossAt = performance.now()));
+      if (disableWhilePlaying) {
+        await savePolicy({ ...config, udpBoost: false, requestId: randomUUID(), expectedRevision: policy.revision });
+        const saved = await hub.remoteScreen.status(local.session, { udpStatus: true });
+        if (saved.policy.udpBoost || !await probeScreenUdp('127.0.0.1', relay.status.tunnelPort))
+          throw new Error('expected the saved choice off with the UDP listener still online');
+      } else {
+        // Interrupt only the real UDP listener in this isolated process.
+        relay.screenUdp.close();
+        relay.screenUdp = undefined;
+      }
     }
     if (mode === 'relay') {
       await page.waitForFunction(tcpAcks => window.receipt.tcpAcks > tcpAcks + 3 && window.receipt.value?.fresh && !window.receipt.value?.metrics?.udpConnected, before, { timeout: 10_000 });
@@ -247,12 +399,38 @@ try {
       clearInterval(window.checkPixels);
       return { ...window.receipt, blackFrames: window.blackFrames, watchedFrames: window.watchedFrames };
     });
-    if (mode === 'relay' && (!(after.watchedFrames > 10) || after.blackFrames !== 0)) throw new Error('canvas became black during fallback');
+    if (mode === 'relay' && (!(after.watchedFrames >= (disableWhilePlaying ? 1 : 10)) || after.blackFrames !== 0))
+      throw new Error(`fallback canvas recorded ${after.blackFrames} black samples out of ${after.watchedFrames}`);
     if (after.closed !== 0) throw new Error('screen sockets closed during fallback');
-    report = { mode, engine, viewport: page.viewportSize(), denied: denied.status, tamperDenied, udpAcks: udp.udpAcks,
+    let recovery;
+    if (quality && mode === 'relay') {
+      await page.waitForFunction(generation => window.receipt.tcpGeneration > generation
+        && window.receipt.value.metrics?.codec === 'h264', udp.tcpGeneration);
+      const afterLoss = await page.evaluate(() => ({ pixels: window.fixturePixels(), state: window.receipt.value, generation: window.receipt.tcpGeneration }));
+      await page.waitForFunction(pixels => window.fixturePixels().some((value, i) => value !== pixels[i]), afterLoss.pixels);
+      const sessions = (await hub.remoteScreen.status(remote.session)).sessions;
+      if (sessions.length !== 1 || sessions[0].id !== join.session.id || afterLoss.generation <= udp.tcpGeneration
+        || afterLoss.state.metrics.codec !== 'h264' || afterLoss.state.width !== expectedWidth || afterLoss.state.height !== expectedHeight
+        || !after.fallbackAt || after.fallbackAt < lossAt) throw new Error('HD recovery did not preserve session and H.264 picture: '
+          + JSON.stringify({ generation: afterLoss.generation, before: udp.tcpGeneration, width: afterLoss.state.width,
+            height: afterLoss.state.height, codec: afterLoss.state.metrics.codec, fallbackAt: after.fallbackAt, lossAt }));
+      recovery = { sameSession: true, changedPixels: true, fallbackMs: Math.round(after.fallbackAt - lossAt), codec: 'h264',
+        width: afterLoss.state.width, height: afterLoss.state.height, generation: afterLoss.generation };
+    }
+    report = { mode, engine, ...(hd ? { quality, selected: hd, changedPixels: true, tcpFirst: true, udpEnabled: Boolean(policy?.udpBoost),
+      disableWhilePlaying, continuity, recovery } : {}), viewport: page.viewportSize(), denied: denied.status, tamperDenied, udpAcks: udp.udpAcks,
       udpMetrics: udp.value.metrics, relayBytes, confirmedControl: true, closedSockets: after.closed,
       ...(mode === 'relay' ? { fallbackTcpAcks: after.tcpAcks - before, blackFrames: after.blackFrames,
         sampledCanvasFrames: after.watchedFrames } : {}) };
+  }
+  if (quality) {
+    const probes = await page.evaluate(() => window.hdDecodeProbes);
+    if (probes.length !== (legacy || udpDisabled ? 0 : stallHdDecoder || retryHdProbes ? 2 : 1)
+      || probes.some(probe => !probe.paintedTcp || probe.width !== expectedWidth || probe.height !== expectedHeight))
+      throw new Error('HD decoder probed before TCP paint or at a different geometry');
+    report.hdDecodeProbes = probes;
+    if (stallHdDecoder) report.stallHdDecoder = true;
+    if (retryHdProbes) report.retryHdProbes = true;
   }
   if (pageErrors.length) throw new Error('fixture page errors: ' + pageErrors.join(', '));
   await writeFile(path.join(run, 'result.json'), JSON.stringify(report, null, 2) + '\n');

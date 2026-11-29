@@ -329,6 +329,20 @@ test("UDP boost checkbox is capability-gated on older Hosts and never sends udpB
  expect(await page.evaluate(()=>Object.hasOwn((window as any).screenSettingsFixture.state.configured[0].value,"udpBoost"))).toBe(false);
 });
 
+test("an enabled UDP setting with no active share does not report TCP fallback", async ({ page }) => {
+ await page.goto(url("?configured"));
+ await page.evaluate(() => {
+  const { state } = (window as any).screenSettingsFixture;
+  state.status.policy.udpBoost = true;
+  state.status.udpStatus = { enabled: true, state: "fallback_tcp", route: "tcp_lan_direct", reasonCode: "udp_transport_unavailable" };
+ });
+ await page.getByRole("button", { name: "刷新状态", exact: true }).click();
+ await expect(page.locator(".screen-udp-status")).toHaveText("已开启 · 尚无查看会话");
+ await expect(page.locator(".screen-udp-boost")).toContainText("连接屏幕后，可在查看器的性能数据覆盖层查看实际链路。");
+ await expect(page.locator(".screen-udp-boost")).not.toContainText("已自动回退 TCP");
+ await expect(page.locator(".screen-udp-boost")).not.toContainText("云安全组");
+});
+
 test("UDP boost settings accurately render disabled, connected, and all fallback_tcp reasons with detail",async({page})=>{
  await page.goto(url("?configured"));
  const udpToggle=page.getByRole("checkbox",{name:"UDP 加速（实验性）",exact:true});
@@ -344,9 +358,9 @@ test("UDP boost settings accurately render disabled, connected, and all fallback
  expect(await page.evaluate(()=>(window as any).screenSettingsFixture.state.configured[0].value.udpBoost)).toBe(true);
 
  // Connected state must show connected guidance (never contradictory TCP fallback text) and surface detail.
- await page.evaluate(()=>{const f=(window as any).screenSettingsFixture;f.state.status.policy.udpBoost=true;f.state.status.udpStatus={enabled:true,state:"connected",route:"udp_vps_relay",detail:"relay 9443/udp active"};window.dispatchEvent(new Event("focus"));});
+ await page.evaluate(()=>{const f=(window as any).screenSettingsFixture;f.state.status.sessions=[{id:"test-share",deviceName:"Test viewer",display:f.desktop.displays[0],state:"viewing"}];f.state.status.policy.udpBoost=true;f.state.status.udpStatus={enabled:true,state:"connected",route:"udp_vps_relay",detail:"relay 9443/udp active"};window.dispatchEvent(new Event("focus"));});
  await expect(badge).toHaveText("已连通");
- await expect(card).toContainText("UDP 媒体通道已连通，对本机所有查看设备生效。");
+ await expect(card).toContainText("当前有查看会话正在使用 UDP。");
  await expect(card).not.toContainText("已自动回退 TCP");
  await expect(card.locator(".screen-udp-detail")).toHaveText("relay 9443/udp active");
 
@@ -365,4 +379,21 @@ test("UDP boost settings accurately render disabled, connected, and all fallback
  // Fallback: udp_transport_unavailable.
  await page.evaluate(()=>{const f=(window as any).screenSettingsFixture;f.state.status.udpStatus={enabled:true,state:"fallback_tcp",route:"tcp_tailscale",reasonCode:"udp_transport_unavailable"};window.dispatchEvent(new Event("focus"));});
  await expect(card).toContainText("当前没有收到 UDP 画面");
+});
+
+test("the UDP settings show owner actions for ambiguous and unavailable explicit relays", async ({ page }) => {
+  await page.goto(url("?configured"));
+  for (const [relaySelection, expected] of [
+    ["ambiguous", "请由主机管理员指定一个备用中继"],
+    ["explicit_unavailable", "请由主机管理员检查该中继"],
+    ["auto", "已自动选择同一主机的备用 UDP 中继"],
+  ]) {
+    await page.evaluate(selection => {
+      const state = (window as any).screenSettingsFixture.state.status;
+      state.policy.udpBoost = true;
+      state.udpStatus = { enabled: true, state: selection === "auto" ? "connected" : "fallback_tcp", route: "tcp_vps_relay", relaySelection: selection };
+      window.dispatchEvent(new Event("focus"));
+    }, relaySelection);
+    await expect(page.locator(".screen-udp-boost")).toContainText(expected);
+  }
 });

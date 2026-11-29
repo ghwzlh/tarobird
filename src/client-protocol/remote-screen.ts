@@ -114,7 +114,9 @@ export const screenStatusSchema = z.object({
 export type ScreenStatus = z.infer<typeof screenStatusSchema>;
 /** `quality` is present only when the open requested it and the Host and its
  * target accepted it; it is that session's fixed quality. */
-export const screenJoinSchema = z.object({ session: screenSessionSchema, controlTicket: token, mediaTicket: token, expiresAt: integer, serverTime: integer, quality: screenQualitySchema.optional(), rtc: z.literal(true).optional() }).strict();
+export const screenJoinSchema = z.object({ session: screenSessionSchema, controlTicket: token, mediaTicket: token, expiresAt: integer, serverTime: integer, quality: screenQualitySchema.optional(), rtc: z.literal(true).optional(),
+  rtcRelayFirst: z.literal(true).optional(),
+}).strict();
 export type ScreenJoin = z.infer<typeof screenJoinSchema>;
 
 const point = { x: z.number().finite().min(0).max(1), y: z.number().finite().min(0).max(1) };

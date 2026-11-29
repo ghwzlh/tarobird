@@ -120,6 +120,9 @@ test("Bot messages: both ends of a long route, whole cards to a page, plain stat
     if (process.env.WORKSPACE_RAIL_UI_SHOTS) await rail(page).screenshot({ path: `${process.env.WORKSPACE_RAIL_UI_SHOTS}/comms-fixed.png` });
     await expect(cards.first().locator(".workspace-comm-route > .workspace-comm-bot").last()).toHaveAttribute("title", "Reviewer-Security-Auditor-与合规审查-Bot");
     await expect(rail(page).locator(".workspace-comm-status")).toContainText(["等你同意", "正在处理", "已顺带告诉对方", "排队等回复", "失败了"]);
+    // 「正在处理」 spins like the other loading icons; the other states stay still.
+    const spinning = await rail(page).locator(".workspace-comm-status").evaluateAll(pills => pills.map(pill => `${pill.textContent?.trim()}:${getComputedStyle(pill.querySelector("svg")!).animationName}`));
+    expect(spinning).toEqual(["等你同意:none", "正在处理:spin", "已顺带告诉对方:none", "排队等回复:none", "失败了:none"]);
     await expect(cards.nth(1).locator(".workspace-comm-sub")).toContainText("按顺序排队送达");
     await expect(cards.nth(3).locator(".workspace-comm-sub")).toContainText("没赶上这轮，已排到下一轮");
     // A failed item's text is not a reply.
@@ -317,6 +320,10 @@ test("a turn's changes are listed by file name with baseline-aligned green and r
     expect(Math.abs(countsMetrics.spans[0]!.height - countsMetrics.spans[1]!.height)).toBeLessThan(0.5);
     expect(Math.abs(countsMetrics.spans[0]!.textBottom - countsMetrics.spans[1]!.textBottom)).toBeLessThan(0.5);
     expect(await row.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    // Each file's counts end where the totals end: the totals' chevron column is kept free on every file line.
+    const ends = await row.evaluate(node => [...node.querySelectorAll(".workspace-diff-summary-counts, .workspace-diff-counts")].map(counts => Math.round(counts.getBoundingClientRect().right)));
+    expect(ends).toHaveLength(3);
+    expect(Math.max(...ends) - Math.min(...ends)).toBeLessThanOrEqual(1);
     // On the reply itself the entry carries no counts and no names.
     const reply = page.locator(".host-workspace:not([hidden])").getByRole("region", { name: "运行回复", exact: true });
     await expect(reply.getByRole("button", { name: "本轮改动", exact: true })).toBeVisible();

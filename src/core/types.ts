@@ -42,6 +42,8 @@ export interface CoreMessageResourceResponseLike {
   getReadableStream(): NodeJS.ReadableStream;
 }
 
+export type CardUpdateOptions = { runPlanRefresh?: true };
+
 export interface CoreChannelLike {
   /** Optional App protocol feature; absent for non-Gateway channels. */
   supportsScopedRunPresentation?(): boolean;
@@ -62,7 +64,7 @@ export interface CoreChannelLike {
       producer: (controller: CoreStreamControllerLike) => Promise<void>;
     };
   }, opts?: CoreSendOptions): Promise<{ messageId: string }>;
-  updateCard?(messageId: string, card: object): Promise<void>;
+  updateCard?(messageId: string, card: object, options?: CardUpdateOptions): Promise<void>;
   recallMessage?(messageId: string): Promise<void>;
   addReaction?(messageId: string, emojiType: string): Promise<string>;
   removeReaction?(messageId: string, reactionId: string): Promise<void>;

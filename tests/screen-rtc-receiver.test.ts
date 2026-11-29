@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ScreenRtcReceiver } from "../client/src/screen-rtc-receiver.js";
+import { SCREEN_RTC_HD_PROBE_MS } from "../src/client-protocol/screen-rtc-browser.js";
 import type { ScreenJoin } from "../src/client-protocol/remote-screen.js";
 import { SCREEN_RTC_SEQUENCE_START, type ScreenRtcFrame } from "../src/client-protocol/screen-rtc.js";
 
@@ -23,7 +24,7 @@ const stamp = (rtpTimestamp: number, attemptNonce = nonce): ScreenRtcFrame => ({
   streamGeneration: 1, frameSequence: SCREEN_RTC_SEQUENCE_START + rtpTimestamp, rtpTimestamp, captureMs: 1,
 });
 
-function fixture() {
+function fixture(currentJoin = join) {
   let callback: VideoFrameRequestCallback;
   let nextCallback = 0;
   const video = {
@@ -68,10 +69,10 @@ function fixture() {
     throw new Error("Unexpected signaling request");
   });
   const draw = vi.fn(), receipt = vi.fn(), stats = vi.fn(), fallback = vi.fn();
-  const receiver = new ScreenRtcReceiver(join, { request, signOffer: async () => signature, verifyAnswer: () => true }, draw, receipt, stats, fallback);
-  const tickFrame = (rtpTimestamp: number) => {
+  const receiver = new ScreenRtcReceiver(currentJoin, { request, signOffer: async () => signature, verifyAnswer: () => true }, draw, receipt, stats, fallback);
+  const tickFrame = (rtpTimestamp: number, width = 640, height = 360) => {
     const deliver = callback;
-    const meta = { rtpTimestamp, presentationTime: 0, expectedDisplayTime: 0, mediaTime: 0, presentedFrames: 1, width: 640, height: 360 };
+    const meta = { rtpTimestamp, presentationTime: 0, expectedDisplayTime: 0, mediaTime: 0, presentedFrames: 1, width, height };
     deliver(performance.now(), meta);
     return () => deliver(performance.now(), meta);
   };
@@ -79,7 +80,7 @@ function fixture() {
     loseRoute: () => { dtlsState = "failed"; } };
 }
 
-beforeEach(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] }));
+beforeEach(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] }));
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it.each([true, false])("takes over only with a matching stamp and first picture (stamp first: %s)", async stampFirst => {
@@ -140,6 +141,103 @@ it("falls back to TCP once after a painted route fails and discards late frames 
     expect(f.receipt).not.toHaveBeenCalled();
     expect(f.fallback).toHaveBeenCalledOnce();
     expect(f.peer.close).toHaveBeenCalledOnce();
+  } finally {
+    f.receiver.stop();
+    f.releaseClose();
+  }
+});
+
+it("keeps HD TCP until a full-size UDP picture and retires UDP when it shrinks", async () => {
+  vi.stubGlobal("navigator", { mediaCapabilities: { decodingInfo: async () => ({ supported: true }) } });
+  const f = fixture({ ...join, quality: "sharp" });
+  try {
+    f.receiver.start({ width: 3072, height: 1920 });
+    await vi.advanceTimersByTimeAsync(250);
+    f.receiver.receive(stamp(1));
+    f.tickFrame(1, 1920, 1200);
+    expect(f.draw).not.toHaveBeenCalled();
+    f.receiver.receive(stamp(2));
+    f.tickFrame(2, 3072, 1920);
+    expect(f.draw).toHaveBeenCalledOnce();
+    f.tickFrame(3, 1920, 1200);
+    expect(f.draw).toHaveBeenCalledOnce();
+    expect(f.fallback).toHaveBeenCalledOnce();
+  } finally {
+    f.receiver.stop();
+    f.releaseClose();
+  }
+});
+
+it.each([[2560, 1440], [1440, 2560]])("probes only the actual HD stream size %i×%i", async (width, height) => {
+  const f = fixture({ ...join, quality: "qhd" });
+  const decodingInfo = vi.fn(async (config: MediaDecodingConfiguration) => ({
+    supported: config.video?.width === width && config.video?.height === height,
+  }));
+  vi.stubGlobal("navigator", { mediaCapabilities: { decodingInfo } });
+  try {
+    await expect(f.receiver.start({ width, height })).resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(decodingInfo).toHaveBeenCalledExactlyOnceWith({
+      type: "webrtc", video: expect.objectContaining({ contentType: "video/VP8", width, height, framerate: 30 }),
+    });
+    expect(f.request).toHaveBeenCalledWith(expect.objectContaining({ type: "prepare" }), expect.any(AbortSignal));
+  } finally {
+    f.receiver.stop(); f.releaseClose();
+  }
+});
+
+it.each(["unsupported", "timeout", "stop", "stop during retry"] as const)("keeps HD UDP idle on %s and ignores a late decoder result", async reason => {
+  const f = fixture({ ...join, quality: "sharp" });
+  let settle!: (supported: boolean) => void;
+  const probe = new Promise<object>(resolve => { settle = supported => resolve({ supported }); });
+  const decodingInfo = vi.fn(() => probe);
+  vi.stubGlobal("navigator", { mediaCapabilities: { decodingInfo } });
+  try {
+    const starting = f.receiver.start({ width: 3072, height: 1920 });
+    expect(f.request).not.toHaveBeenCalled();
+    if (reason === "stop") f.receiver.stop();
+    else if (reason === "unsupported") settle(false);
+    else {
+      await vi.advanceTimersByTimeAsync(SCREEN_RTC_HD_PROBE_MS);
+      expect(decodingInfo).toHaveBeenCalledTimes(2);
+      if (reason === "stop during retry") f.receiver.stop();
+      else await vi.advanceTimersByTimeAsync(SCREEN_RTC_HD_PROBE_MS);
+    }
+    await expect(starting).resolves.toBe(false);
+    expect(decodingInfo).toHaveBeenCalledTimes(reason === "timeout" || reason === "stop during retry" ? 2 : 1);
+    settle(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.request).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    f.receiver.stop(); f.releaseClose();
+  }
+});
+
+it("retries a transient HD decoder timeout and still requires a stamped full-size frame", async () => {
+  const f = fixture({ ...join, quality: "qhd" });
+  let settleFirst!: (value: { supported: boolean }) => void;
+  const decodingInfo = vi.fn(async () => ({ supported: true }))
+    .mockImplementationOnce(() => new Promise(resolve => { settleFirst = resolve; }));
+  vi.stubGlobal("navigator", { mediaCapabilities: { decodingInfo } });
+  try {
+    const starting = f.receiver.start({ width: 2560, height: 1440 });
+    expect(f.request).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(SCREEN_RTC_HD_PROBE_MS);
+    await expect(starting).resolves.toBe(true);
+    expect(decodingInfo).toHaveBeenCalledTimes(2);
+    settleFirst({ supported: false });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.request.mock.calls.filter(([call]) => call.type === "prepare")).toHaveLength(1);
+
+    f.receiver.receive(stamp(1));
+    f.tickFrame(1, 1280, 720);
+    f.tickFrame(2, 2560, 1440);
+    expect(f.draw).not.toHaveBeenCalled();
+    f.receiver.receive(stamp(2));
+    expect(f.draw).toHaveBeenCalledExactlyOnceWith({
+      picture: f.scratch, width: 2560, height: 1440, route: "udp_lan_direct", stamp: stamp(2),
+    });
   } finally {
     f.receiver.stop();
     f.releaseClose();

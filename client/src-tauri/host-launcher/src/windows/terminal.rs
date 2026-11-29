@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     io::{self, Read, Write},
     mem::{size_of, zeroed},
-    os::windows::io::FromRawHandle,
+    os::windows::{ffi::OsStrExt, io::FromRawHandle},
     sync::mpsc::{channel, Sender},
     thread,
 };
@@ -237,19 +237,8 @@ fn start_shell(
     // instead of the launcher's control, output and diagnostic pipes.
     startup.base.flags = STARTF_USESTDHANDLES;
     startup.attributes = attributes.pointer();
-    let mut parameters = wide(
-        &command
-            .iter()
-            .map(|arg| {
-                let arg = arg.to_string_lossy();
-                if arg.is_empty() || arg.contains([' ', '\t', '"']) {
-                    quote_argument(&arg)
-                } else {
-                    arg.into_owned()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" "),
+    let mut parameters = crate::terminal_command_line::build(
+        command.iter().map(|arg| arg.encode_wide().collect()),
     );
     let mut process: ProcessInformation = unsafe { zeroed() };
     if unsafe {

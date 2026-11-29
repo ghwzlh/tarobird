@@ -17,7 +17,7 @@ import path from "node:path";
 import type { EngineStreamEvent } from "../codex/adapter.js";
 import { renderCodexWebCitations } from "../runtime/codex-web-citations.js";
 import type { ClaudeNativeGoalReceipt, ClaudeNativeGoalUpdate } from "../codex/claude-native-goal.js";
-import { EngineCancellationUnconfirmedError, EngineSteeringRejectedError, EngineStopTooLateError, EngineNativeInputUnsentError, failedTurnUsage } from "../codex/adapter.js";
+import { EngineCancellationUnconfirmedError, EngineSteeringRejectedError, EngineStopTooLateError, EngineTurnCancelledError, EngineNativeInputUnsentError, failedTurnUsage } from "../codex/adapter.js";
 import { checkBudgetAvailability, recordBridgeTurnUsage, recordFailedTurnUsage } from "../runtime/bridge-turn.js";
 import type { ChatQueueWaitEvent } from "../runtime/chat-queue.js";
 import type { BridgeTurnLockWaitEvent } from "../runtime/turn-lock.js";
@@ -167,7 +167,7 @@ import { isTaroCubCoreSlashCommand } from "./slash-command-registry.js";
 import { verifyCoreNumericIds } from "./id-map.js";
 import type { CoreActiveRun, CoreQueueCardRef, CoreServiceRuntime, PendingCoreBatch } from "./runtime.js";
 import { type LarkReactionSettings, withLarkMessageReactions } from "./reactions.js";
-import type { CoreBridgeLike, CoreChannelLike, CoreFetchedMessage, CoreSendOptions } from "./types.js";
+import type { CardUpdateOptions, CoreBridgeLike, CoreChannelLike, CoreFetchedMessage, CoreSendOptions } from "./types.js";
 import { isChineseLocale, type Locale } from "../runtime/locale.js";
 import { appendCoreTimelineEvent } from "./timeline.js";
 
@@ -253,6 +253,7 @@ type CoreTurnTermination =
 // the failure reaction.
 export function classifyCoreTurnTermination(error: unknown, signal: AbortSignal | undefined): CoreTurnTermination {
   if (error instanceof EngineCancellationUnconfirmedError || error instanceof EngineStopTooLateError) return { kind: "error" };
+  if (error instanceof EngineTurnCancelledError) return { kind: "interrupted" };
   const text = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
   const idleMatch = text.match(/inactive after (\d+)\s*minute/);
   if (idleMatch) {
@@ -3331,15 +3332,16 @@ export async function createCoreRunCardController(input: {
   let degraded = false;
   let consecutiveFullUpdateFailures = 0;
   const FULL_UPDATE_DEGRADE_THRESHOLD = 2;
-  const tryUpdate = async (card: Record<string, unknown>): Promise<boolean> => {
+  const tryUpdate = async (card: Record<string, unknown>, options?: CardUpdateOptions): Promise<boolean> => {
     if (handle) {
-      return await updateManagedCard(input.channel, handle, card);
+      return await updateManagedCard(input.channel, handle, card, options);
     }
     if (!input.channel.updateCard) {
       return false;
     }
     try {
-      await input.channel.updateCard(sent.messageId, card);
+      if (options) await input.channel.updateCard(sent.messageId, card, options);
+      else await input.channel.updateCard(sent.messageId, card);
       return true;
     } catch {
       return false;
@@ -3700,6 +3702,17 @@ export async function createCoreRunCardController(input: {
     isFinished: () => terminal,
     setPhase: (phase) => { if (!terminal && state.nativeRun && state.nativeRun.phase !== "stopping") { state.nativeRun.phase = phase; state.nativeRun.revision++; state.nativeRun.updatedAt = Date.now(); scheduleUpdate(true); } },
     apply: async (event) => {
+      if (event.type === "plan_update" && event.continuation) {
+        await enqueuePatch(async () => {
+          if (!state.nativeRun || input.abortSignal?.aborted || !["running", "delivering", "done"].includes(state.status)) return;
+          // Only this confirmed metadata may amend the original card after it
+          // settles. Reuse its message and status without replaying delivery.
+          recordRunEvent(state.nativeRun, event);
+          state = applyCoreEngineEvent(state, event);
+          await tryUpdate(renderCoreRunCard(state, input.locale), state.status === "done" ? { runPlanRefresh: true } : undefined);
+        });
+        return;
+      }
       // A late engine event after the card was finalized must not mutate the
       // rendered state, nor re-arm a patch that would revert the finished card.
       if (terminal) {

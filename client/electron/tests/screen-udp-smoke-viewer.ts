@@ -5,7 +5,7 @@ import { SCREEN_RTC_SEQUENCE_START } from '../../../src/client-protocol/screen-r
 import type { ScreenJoin } from '../../../src/client-protocol/remote-screen.js';
 
 const state = { value: undefined as ViewerState | undefined, tcpAcks: 0, udpAcks: 0, closed: 0, lastTcpAt: 0, lastUdpAt: 0, ready: false, rtcFrames: 0, closeCode: "", attached: 0,
-  udpReady: 0, tcpGeneration: 0, controlRequests: 0, lastInputFrame: 0 };
+  udpReady: 0, tcpGeneration: 0, controlRequests: 0, lastInputFrame: 0, firstTcpAt: 0, firstUdpAt: 0, fallbackAt: 0, lossAt: 0 };
 const canvas = document.querySelector('canvas')!;
 const post = async (path: string, body?: unknown) => {
   const response = await fetch(path, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -13,11 +13,12 @@ const post = async (path: string, body?: unknown) => {
   return response.json();
 };
 const { join, url } = await post('/fixture') as { join: ScreenJoin; url: string };
+const mode = new URLSearchParams(location.search).get('mode');
 const signaling: ScreenRtcSignaling = {
   request: (request) => {
     // The fixture selects a route while keeping real UDP sockets and signaling.
     // The standard app path supplies every attempt to the same Hub endpoint.
-    if (request.type === 'prepare' && request.mode !== new URLSearchParams(location.search).get('mode')) return Promise.reject(new Error('other route'));
+    if (request.type === 'prepare' && mode !== 'all' && request.mode !== mode) return Promise.reject(new Error('other route'));
     return post('/signal', request);
   },
   signOffer: (scope, nonce, mode, sdp) => post('/sign', { sessionId: scope.id, generation: scope.generation, nonce, mode, sdp }),
@@ -41,8 +42,14 @@ const transport: ScreenViewerTransport = session => {
       if (event?.type === 'rtc-frame') state.rtcFrames++;
       if (event?.type === 'attached') state.attached++;
       if (event?.type === 'frame-ready') {
-        if (event.frameSequence >= SCREEN_RTC_SEQUENCE_START) state.udpReady++;
-        else state.tcpGeneration = event.streamGeneration;
+        if (event.frameSequence >= SCREEN_RTC_SEQUENCE_START) {
+          state.udpReady++;
+          state.firstUdpAt ||= performance.now();
+        } else {
+          state.tcpGeneration = event.streamGeneration;
+          state.firstTcpAt ||= performance.now();
+          if (state.lossAt) state.fallbackAt ||= performance.now();
+        }
       }
       receive(event);
     };

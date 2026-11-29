@@ -14,11 +14,13 @@ test("local VPS setup copies a deployment Bot prompt with both choices and separ
   const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
   await expect.poll(readClipboard).toContain("仅 TCP（默认）");
   const zh = await readClipboard();
-  for (const part of ["TCP + 实验性屏幕 UDP", "等我确认再部署", "已有中转沿用现有设置", "共享隧道端口", "HTTPS 入口和原隧道继续用 TCP", "720p/1080p", "2K/最高 3K 当前走 TCP", "屏幕控制设置 → UDP 加速（实验性）", "… → 性能数据覆盖层 → 当前链路", "UDP 可达性、屏幕 UDP 媒体是否连通", "未测的项目标为未验证"]) expect(zh).toContain(part);
+  for (const part of ["TCP + 实验性屏幕 UDP", "等我确认再部署", "已有中转沿用现有设置", "共享隧道端口", "HTTPS 入口和原隧道继续用 TCP", "2K 和最高 3K", "无需填写 UDP 端口", "屏幕控制设置 → UDP 加速（实验性）", "… → 性能数据覆盖层 → 当前链路", "UDP 可达性、屏幕 UDP 媒体是否连通", "未测的项目标为未验证"]) expect(zh).toContain(part);
   await page.evaluate(() => (window as any).localRelayFixture.setLocale("en"));
   await page.getByRole("button", { name: "Copy VPS relay setup instructions" }).click();
   await expect.poll(readClipboard).toContain("TCP + experimental screen UDP");
   expect(await readClipboard()).toContain("… → Performance overlay → Active route");
+  expect(await readClipboard()).toContain("including HD UDP support for 2K and Up to 3K");
+  expect(await readClipboard()).toContain("Otherwise viewing stays on TCP");
   await page.evaluate(() => (window as any).localRelayFixture.setLocale("ja"));
   await expect(page.getByRole("button", { name: "VPS リレーの構築手順をコピー" })).toBeVisible();
   expect(await page.evaluate(() => (window as any).localRelayFixture.state.writes)).toEqual([]);

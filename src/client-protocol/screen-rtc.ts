@@ -2,6 +2,9 @@ import { z } from "zod";
 
 export const SCREEN_RTC_FEATURE = "screen.rtc.v1";
 export const SCREEN_RTC_CONTROL_CAPABILITY = "screen-rtc-v1";
+export const SCREEN_RTC_HD_FEATURE = "screen.rtc-hd-v1";
+export const SCREEN_RTC_HD_CONTROL_CAPABILITY = "screen-rtc-hd-v1";
+export const SCREEN_RTC_HD_MAX_FPS = 30;
 export const SCREEN_RTC_SEQUENCE_START = 0x80000000;
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const nonce = z.string().regex(/^[A-Za-z0-9_-]{43}$/);

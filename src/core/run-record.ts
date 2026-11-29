@@ -93,7 +93,8 @@ export function recordRunEvent(record: RunRecord, event: EngineStreamEvent, now 
     record.phase = phase; // Child/review activity never changes the parent turn phase.
     return;
   }
-  if (record.endedAt || event.type === "task_notification") return;
+  if (event.type === "task_notification") return;
+  if (record.endedAt && !(event.type === "plan_update" && event.continuation)) return;
   record.updatedAt = now; record.revision++;
   const sameScope = (entry: RunEntry) => entry.scope?.id === scope?.id;
   const add = (entry: Omit<RunEntry, "seq" | "revision" | "at">) => update(record, { ...entry, ...(scope ? { scope } : {}), seq: record.entries.length + 1, revision: record.revision, at: now });
@@ -140,7 +141,7 @@ export function recordRunEvent(record: RunRecord, event: EngineStreamEvent, now 
     const previous = record.entries.find(entry => sameScope(entry) && entry.kind === "text" && entry.name === name && entry.callId === event.id);
     // Duplicate/delayed starts cannot reopen a settled maintenance operation.
     if (previous && previous.status !== "running" && !(previous.status === "unknown" && event.status !== "started")) return;
-    const status = event.status === "started" ? "running" : event.status === "completed" ? "done" : event.status === "unknown" ? "unknown" : "error";
+    const status = event.status === "started" ? "running" : event.status === "completed" ? "done" : event.status === "unknown" ? "unknown" : event.status === "skipped" ? "stopped" : "error";
     const entry = { kind: "text" as const, name, callId: event.id.slice(0, 512), status: status as RunEntry["status"], ...(status === "running" || !previous ? {} : { endedAt: now }),
       ...(typeof event.durationMs === "number" && Number.isFinite(event.durationMs) && event.durationMs >= 0 ? { durationMs: event.durationMs } : {}) };
     if (previous) update(record, { ...previous, ...entry, revision: record.revision }, previous);
@@ -154,6 +155,8 @@ export function recordRunEvent(record: RunRecord, event: EngineStreamEvent, now 
     const last = record.entries.filter(sameScope).at(-1);
     if (last?.kind === kind && !last.name && (kind === "thinking" ? event.delta !== false : event.delta === true)) update(record, { ...last, revision: record.revision, text: (last.text ?? "") + event.text }, last);
     else add({ kind, status: "done", text: event.text });
+  } else if (event.type === "plan_update") {
+    add({ kind: "plan", status: "done", name: "native-todo", input: serializeRunPlanInput({ todos: event.todos }) });
   } else if (event.type === "tool_use" || event.type === "permission_request") {
     if (runToolAction(event.toolName) === "plan") {
       const previous = event.toolUseId ? record.entries.find(e => sameScope(e) && e.kind === "plan" && e.callId === event.toolUseId) : undefined;

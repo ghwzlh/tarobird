@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { encodePiModel, parsePiModels, type PiModelChoice } from "../codex/pi-models.js";
+import { encodePiModel, parsePiModels, PI_THINKING_LEVELS, type PiModelChoice } from "../codex/pi-models.js";
 import { modelDiscoveryEnabled } from "./cli-model-discovery.js";
 import { queryOmpCatalog } from "../codex/omp-rpc-client.js";
 import { resolveOmpExecutable } from "./omp-executable.js";
@@ -35,7 +35,12 @@ async function readOmpCatalog(env: NodeJS.ProcessEnv, cwd?: string): Promise<Omp
   const temporary = cwd ? undefined : await mkdtemp(path.join(os.tmpdir(), "tarobird-omp-catalog-"));
   try {
     const result = await queryOmpCatalog({ launch: { command: resolveOmpExecutable(env), args: [] }, cwd: cwd ?? temporary!, env });
-    const models = parsePiModels(result.models);
+    const models = parsePiModels(result.models, (model: { reasoning?: unknown; thinking?: { efforts?: unknown } }) => {
+      // OMP's native picker enumerates the active selectors in thinking.efforts.
+      // The wire effortMap is routing metadata, and off is accepted separately.
+      const efforts = model.reasoning === true ? model.thinking?.efforts : undefined;
+      return PI_THINKING_LEVELS.filter(level => level === "off" || (Array.isArray(efforts) && efforts.includes(level)));
+    });
     const defaultModel = result.current ? encodePiModel(result.current.provider, result.current.modelId) : undefined;
     return {
       status: models.length ? "ready" : "no-models",

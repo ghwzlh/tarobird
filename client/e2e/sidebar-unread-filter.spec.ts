@@ -294,6 +294,81 @@ test("Unread filter resets 0-unread host filter, preserves retained chat on re-c
   }
 });
 
+test("本主机 is a fourth filter choice: every chat of the current Host, following a Host switch", async ({ page }) => {
+  test.setTimeout(120_000);
+  const root = await mkdtemp(path.join(os.tmpdir(), "sidebar-current-host-"));
+  const a = await HubServer.start({ stateDir: path.join(root, "a"), clientDir: path.resolve("dist") });
+  const b = await HubServer.start({ stateDir: path.join(root, "b"), origins: [a.url] });
+  try {
+    await a.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('alpha','Alpha Bot','fixture',1)");
+    await b.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('gamma','Gamma Bot','fixture',1)");
+    const readA = await a.store.createConversation("owner", ["alpha"], "Alpha Read", "a_read");
+    const unreadA = await a.store.createConversation("owner", ["alpha"], "Alpha Unread", "a_unread");
+    const readB = await b.store.createConversation("owner", ["gamma"], "Gamma Read", "b_read");
+    const unreadB = await b.store.createConversation("owner", ["gamma"], "Gamma Unread", "b_unread");
+    const row = (id: string) => sidebar(page).locator(`[data-conversation-id="${id}"]`);
+    const filterGroup = sidebar(page).getByRole("group", { name: "筛选会话", exact: true });
+    const allChip = filterGroup.getByRole("button", { name: "全部", exact: true });
+    const hostChip = filterGroup.getByRole("button", { name: "本主机", exact: true });
+    const unreadChip = filterGroup.getByRole("button", { name: /^未读/ });
+    const hostSelect = sidebar(page).getByLabel("筛选运行主机", { exact: true });
+
+    await pair(page, a, "macmini");
+    // One Host: nothing to narrow.
+    await expect(hostChip).toHaveCount(0);
+    await pair(page, b, "studio-b", true);
+    await row(readA.id).click();
+    await expect(workspace(page).getByRole("heading", { name: "Alpha Read", exact: true })).toBeVisible();
+    await a.store.publishBotMessage("alpha", { conversationId: unreadA.id, blocks: [{ type: "text", text: "Unread A" }] });
+    for (const text of ["Unread B-1", "Unread B-2"]) await b.store.publishBotMessage("gamma", { conversationId: unreadB.id, blocks: [{ type: "text", text }] });
+    await expect(page).toHaveTitle("(3) TaroBird", { timeout: 20_000 });
+    await expect(hostChip).toHaveAttribute("aria-pressed", "false");
+    await expect(hostChip).toHaveAttribute("title", "只看当前主机 macmini 的对话");
+    expect(await filterGroup.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+
+    // 本主机: every chat of the current Host, read or not. It replaces 全部 like 未读 does; counts stay global.
+    await hostChip.click();
+    await expect(hostChip).toHaveAttribute("aria-pressed", "true");
+    await expect(allChip).toHaveAttribute("aria-pressed", "false");
+    await expect(hostSelect.locator("option:checked")).toHaveText("macmini");
+    await expect(row(readA.id)).toBeVisible(); await expect(row(unreadA.id)).toBeVisible();
+    await expect(row(readB.id)).toHaveCount(0); await expect(row(unreadB.id)).toHaveCount(0);
+    await expect(unreadChip.locator(".sidebar-unread-total")).toHaveText("3");
+
+    // Switching the Host keeps 本主机 and lists the new Host's chats.
+    await hostSelect.selectOption({ label: "studio-b" });
+    await expect(hostChip).toHaveAttribute("aria-pressed", "true");
+    await expect(hostChip).toHaveAttribute("title", "只看当前主机 studio-b 的对话");
+    await expect(row(readB.id)).toBeVisible(); await expect(row(unreadB.id)).toBeVisible();
+    await expect(row(readA.id)).toHaveCount(0); await expect(row(unreadA.id)).toHaveCount(0);
+
+    // 未读 is the other choice: every Host's unread chats again.
+    await unreadChip.click();
+    await expect(unreadChip).toHaveAttribute("aria-pressed", "true");
+    await expect(hostChip).toHaveAttribute("aria-pressed", "false");
+    await expect(hostSelect).toHaveValue("");
+    await expect(row(unreadA.id)).toBeVisible(); await expect(row(unreadB.id)).toBeVisible();
+
+    // Back to 本主机, then 全部 or 全部主机 turns it off.
+    await hostChip.click();
+    await expect(unreadChip).toHaveAttribute("aria-pressed", "false");
+    await expect(row(readB.id)).toBeVisible(); await expect(row(readA.id)).toHaveCount(0);
+    await allChip.click();
+    await expect(hostChip).toHaveAttribute("aria-pressed", "false");
+    await expect(allChip).toHaveAttribute("aria-pressed", "true");
+    await expect(row(readA.id)).toBeVisible(); await expect(row(readB.id)).toBeVisible();
+    await hostChip.click();
+    await hostSelect.selectOption("");
+    await expect(hostChip).toHaveAttribute("aria-pressed", "false");
+    await expect(row(readA.id)).toBeVisible(); await expect(row(readB.id)).toBeVisible();
+  } finally {
+    await page.close();
+    await a.close();
+    await b.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("desktop 待处理 filter lists chats where a Bot waits for an answer to a question, not command approvals", async ({ page }) => {
   test.setTimeout(90_000);
   const root = await mkdtemp(path.join(os.tmpdir(), "sidebar-pending-filter-"));

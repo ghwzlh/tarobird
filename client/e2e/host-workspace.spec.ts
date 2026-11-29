@@ -215,6 +215,34 @@ test("duplicate host labels remain distinguishable and offline local removal req
   } finally { await page.close(); if (!aClosed) await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test("the footer menu lists paired hosts and one click switches to another (mockup 29 A)", async ({ page }, info) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "host-switch-"));
+  const a = await HubServer.start({ stateDir: path.join(root, "a"), clientDir: path.resolve("dist") });
+  const b = await HubServer.start({ stateDir: path.join(root, "b"), origins: [a.url] });
+  const id = (hub: HubServer) => `hub_${createHash("sha256").update(Buffer.from(hub.auth.publicKey, "base64")).digest("hex")}`;
+  try {
+    await pair(page, a, "Mac mini");
+    // One host: the menu keeps its 「当前主机」 heading and has no host list.
+    await visible(page).locator(".sidebar-footer .workspace-trigger").click();
+    const menu = visible(page).locator(".workspace-menu");
+    await expect(menu).toContainText("当前主机：Mac mini");
+    await expect(menu.locator(".workspace-host-option")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await pair(page, b, "笔记本", true);
+    await expect(visible(page)).toHaveAttribute("data-active-host", id(b));
+    await visible(page).locator(".sidebar-footer .workspace-trigger").click();
+    const options = visible(page).locator(".workspace-menu .workspace-host-option");
+    await expect(visible(page).locator(".workspace-menu")).toContainText("切换主机");
+    await expect(options).toHaveText([/^Mac mini/, /^笔记本\s*当前/]);
+    await expect(options.filter({ hasText: "笔记本" })).toHaveAttribute("aria-current", "true");
+    await page.screenshot({ path: info.outputPath("footer-hosts.png") });
+    await options.filter({ hasText: "Mac mini" }).click();
+    await expect(visible(page)).toHaveAttribute("data-active-host", id(a));
+    await expect(visible(page).locator(".sidebar-footer .workspace-trigger")).toContainText("Mac mini");
+    await expect(visible(page).locator(".workspace-menu")).toHaveCount(0);
+  } finally { await a.close(); await b.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test("a failed draft write never reports saved and protects reload until a successful edit", async ({ page }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "host-draft-save-"));
   const hub = await HubServer.start({ stateDir: root, clientDir: path.resolve("dist") });

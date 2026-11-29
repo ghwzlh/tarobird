@@ -12,6 +12,7 @@ import { boardDocumentSchema, changeWorkbench, workbenchLayoutSchema, type Board
 import { workbenchDraftSchema, type WorkbenchDraft } from "./workbench-draft.js";
 import { applyDesignCommentDelivery, designCommentFingerprint, designCommentReceiptKey, designCommentReceiptSchema, type DesignCommentAcceptance } from "./design-comment-delivery.js";
 import { isUnavailableCardAction } from "./outbox-failure.js";
+import { runPlanActivity } from "../../src/client-protocol/run-plan.js";
 import { projectConversationPreview, systemRunPreview, type ConversationPreviewStatus } from "./conversation-preview.js";
 import { reviewReferenceKey, reviewReferencesSchema, validateReviewReferences, type RunReviewReferences } from "./diff-review-reference.js";
 import { networkCanonical, type SignedNetworkManifest } from "../../src/client-protocol/private-network.js";
@@ -48,7 +49,7 @@ export type LocalReset = { keyRef?: string };
 export type ConversationActivity = { preview: string; previewStatus?: ConversationPreviewStatus | null; at: number; unread: Record<string, number>; lastContentSeq: number; attention?: Record<string, MessageAttention>; replies?: Record<string, BotReply>; workingReplies?: Record<string, number> };
 export type SidebarLayout = "bots" | "conversations";
 import { defaultLoadBalancingPreferences, type LoadBalancingPreferences } from "../../src/client-protocol/host-balancer.js";
-export type Preferences = { sidebarLayout: SidebarLayout; sidebarGroupByHost: boolean; showDisconnectedBots: boolean; showTicketConversations: boolean; layoutDensity: LayoutDensity; theme: "system" | "light" | "dark"; palette: ColorPalette; monoAccent?: MonoAccent; locale: LocalePreference; fontSize: number; quietStart: string; quietEnd: string; showModelIcons: boolean; animatedAvatars: boolean; animations: boolean; linkPreviewStyle: LinkPreviewStyle; loadBalancing?: LoadBalancingPreferences; /** Legacy device-wide defaults for scopes where the user has not made an explicit choice. */ pinnedPlugins?: string[]; /** Header pins keyed by the plugin installation scope. */ pinnedPluginsByScope?: Record<string, string[]> };
+export type Preferences = { sidebarLayout: SidebarLayout; /** 全览 in the Host sidebar; the layout above is kept for when it closes. */ sidebarOverview?: boolean; sidebarGroupByHost: boolean; showDisconnectedBots: boolean; showTicketConversations: boolean; layoutDensity: LayoutDensity; theme: "system" | "light" | "dark"; palette: ColorPalette; monoAccent?: MonoAccent; locale: LocalePreference; fontSize: number; quietStart: string; quietEnd: string; showModelIcons: boolean; animatedAvatars: boolean; animations: boolean; linkPreviewStyle: LinkPreviewStyle; loadBalancing?: LoadBalancingPreferences; /** Legacy device-wide defaults for scopes where the user has not made an explicit choice. */ pinnedPlugins?: string[]; /** Header pins keyed by the plugin installation scope. */ pinnedPluginsByScope?: Record<string, string[]> };
 export const defaultPreferences: Preferences = { sidebarLayout: "bots", sidebarGroupByHost: false, showDisconnectedBots: false, showTicketConversations: false, layoutDensity: normalizeLayoutDensity(undefined), theme: DEFAULT_THEME, palette: DEFAULT_PALETTE, monoAccent: DEFAULT_MONO_ACCENT, locale: "system", fontSize: 14, quietStart: "", quietEnd: "", showModelIcons: true, animatedAvatars: true, animations: true, linkPreviewStyle: "card", loadBalancing: defaultLoadBalancingPreferences };
 export type ConversationDraft = { files: File[]; workbench?: WorkbenchDraft; reply?: Message; previewChoice?: string | null; previewStyle: import("../../src/client-protocol/links.js").LinkPreviewStyle; recipients?: string[] };
 export type DraftPreview = { text: string; files: number; reply: boolean };
@@ -1810,22 +1811,32 @@ export class ClientCache {
         if (message.conversationId !== event.conversationId) throw new Error("message_conversation_mismatch");
         const old = await tx.objectStore("messages").get(message.id);
         if (!old || message.version > old.version) {
-          const contentChanged = !old || message.authorType !== "user";
-          await tx.objectStore("messages").put({ ...message, activitySeq: contentChanged ? event.seq : old.activitySeq, activityAt: contentChanged ? Math.max(event.at, message.createdAt) : old.activityAt });
+          const planActivity = event.kind === "message.updated" ? runPlanActivity(message) : undefined;
+          const contentChanged = !planActivity && (!old || message.authorType !== "user");
+          const contentAt = Math.max(event.at, message.createdAt);
+          await tx.objectStore("messages").put({
+            ...message,
+            activitySeq: planActivity?.contentSeq ?? (contentChanged ? event.seq : old?.activitySeq),
+            activityAt: planActivity?.contentAt ?? (contentChanged ? contentAt : old?.activityAt),
+          });
           const questions = activeQuestionDrafts(message);
           if (questions.size || old && activeQuestionDrafts(old).size) await this.pruneQuestionDrafts(tx, message.id, questions);
           applied = message;
           const activity = await this.projectedActivity(tx, event.conversationId);
           this.projectAttention(activity, message);
-          projectReply(activity, message, Math.max(event.at, message.createdAt));
-          // Enriching immutable user messages must not replace a newer sidebar preview.
-          if (message.status !== "deleted" && (!old || message.authorType !== "user")) { Object.assign(activity, projectConversationPreview(message, event.seq)); activity.at = Math.max(activity.at, event.at, message.createdAt); activity.lastContentSeq = event.seq; }
+          projectReply(activity, message, planActivity?.contentAt ?? contentAt);
+          if (message.status !== "deleted" && (contentChanged || planActivity && planActivity.contentSeq > (activity.lastContentSeq ?? 0))) {
+            const seq = planActivity?.contentSeq ?? event.seq;
+            Object.assign(activity, projectConversationPreview(message, seq));
+            activity.at = Math.max(activity.at, planActivity?.contentAt ?? contentAt);
+            activity.lastContentSeq = seq;
+          }
           // Queue edits change user text while retaining the original activity
           // time. Refresh only the message currently represented by the preview.
           if (message.status !== "deleted" && old && message.authorType === "user" && old.activitySeq !== undefined && old.activitySeq === activity.lastContentSeq) {
             Object.assign(activity, projectConversationPreview(message, activity.lastContentSeq));
           }
-          if (message.authorType === "bot" && ["complete", "error"].includes(message.status) && (!old || old.status === "streaming" || old.status === "pending")) activity.unread[message.id] = event.seq;
+          if (!planActivity && message.authorType === "bot" && ["complete", "error"].includes(message.status) && (!old || old.status === "streaming" || old.status === "pending")) activity.unread[message.id] = event.seq;
           if (message.status === "deleted" && old?.status !== "deleted") {
             delete activity.unread[message.id];
             draftChanged = await this.pruneDeletedReply(tx, message.id);

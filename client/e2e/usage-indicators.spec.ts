@@ -525,6 +525,9 @@ test("workspace env card: quota row beside the context row, plain latency, and a
     await workspace(page).getByRole("button", { name: "会话工作区", exact: true }).click();
     const card = page.locator("aside.conversation-workspace-rail .workspace-env-card");
     await expect(card.locator(".workspace-memory-row").first()).toContainText("剩 62%");
+    // It is the context window, not the Bot's long-term memory.
+    await expect(card.locator(".workspace-memory-row").first()).toContainText("上下文");
+    await expect(card.getByRole("meter", { name: "上下文窗口", exact: true })).toHaveCount(1);
     const quotaRow = card.locator(".workspace-quota-row");
     await expect(quotaRow).toContainText("额度");
     await expect(quotaRow).toContainText("剩 80%");

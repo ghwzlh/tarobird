@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { QuotaScope } from "../../src/client-protocol/engine-quota.js";
 import { ENGINE_QUOTA_UI, engineQuotaPageVisible, startingSettingsSection } from "../src/engine-quota-feature.js";
-import { autoRefreshQueue, drainBoundedQueue, evaluateLatePoll, MAX_CONCURRENT_QUOTA_REFRESH, shouldAutoRefreshScope } from "../src/use-engine-quota.js";
+import { drainBoundedQueue, evaluateLatePoll, MAX_CONCURRENT_QUOTA_REFRESH, refreshAllQueue } from "../src/use-engine-quota.js";
 
 const BASE_NOW = Date.parse("2026-11-26T10:00:00Z");
 const iso = (deltaMs: number) => new Date(BASE_NOW + deltaMs).toISOString();
@@ -43,30 +43,29 @@ describe("model quota settings", () => {
   });
 });
 
-describe("shouldAutoRefreshScope", () => {
-  it("refreshes active empty, stale, or expired cards and respects cooldown using server-adjusted clock", () => {
-    expect(shouldAutoRefreshScope(makeScope(), BASE_NOW)).toBe(true);
-    expect(shouldAutoRefreshScope(makeScope({ state: "stale", reason: undefined, observedAt: iso(-10_000) }), BASE_NOW)).toBe(true);
-    // Fresh reading is skipped, but a clock shifted forward past the 60 s TTL triggers refresh.
-    const fresh = makeScope({ state: "ready", reason: undefined, observedAt: iso(-10_000) });
-    expect(shouldAutoRefreshScope(fresh, BASE_NOW)).toBe(false);
-    expect(shouldAutoRefreshScope(fresh, BASE_NOW + 55_000)).toBe(true);
-    // Cooldown honors server-adjusted time.
-    const cooling = makeScope({ nextRefreshAt: iso(30_000) });
-    expect(shouldAutoRefreshScope(cooling, BASE_NOW)).toBe(false);
-    expect(shouldAutoRefreshScope(cooling, BASE_NOW + 30_000)).toBe(true);
+describe("refreshAllQueue", () => {
+  it("includes fresh, stale and never-read active cards and respects cooldown using the server-adjusted clock", () => {
+    const scopes = [
+      makeScope(),
+      makeScope({ id: "stale", state: "stale", reason: undefined, observedAt: iso(-10_000) }),
+      makeScope({ id: "fresh", state: "ready", reason: undefined, observedAt: iso(-10_000) }),
+      makeScope({ id: "cooling", nextRefreshAt: iso(30_000) }),
+    ];
+    expect(refreshAllQueue(scopes, BASE_NOW).map(item => item.scope.id)).toEqual(["writer", "stale", "fresh"]);
+    expect(refreshAllQueue(scopes, BASE_NOW + 30_000).map(item => item.scope.id)).toEqual(["writer", "stale", "fresh", "cooling"]);
   });
 
-  it("never auto-refreshes passive, unsupported, offline, login_required, or upgrade-required cards", () => {
-    expect(shouldAutoRefreshScope(makeScope({ capability: { mode: "passive" } }), BASE_NOW)).toBe(false);
-    expect(shouldAutoRefreshScope(makeScope({ capability: { mode: "unsupported" }, state: "unsupported" }), BASE_NOW)).toBe(false);
-    expect(shouldAutoRefreshScope(makeScope({ state: "offline", reason: "offline" }), BASE_NOW)).toBe(false);
-    expect(shouldAutoRefreshScope(makeScope({ state: "login_required", reason: "login_required" }), BASE_NOW)).toBe(false);
-    expect(shouldAutoRefreshScope(makeScope({ state: "unavailable", reason: "host_upgrade_required" }), BASE_NOW)).toBe(false);
+  it("skips passive, unsupported, offline, login_required, and upgrade-required cards", () => {
+    const scopes = [
+      makeScope({ id: "passive", capability: { mode: "passive" } }),
+      makeScope({ id: "unsupported", capability: { mode: "unsupported" }, state: "unsupported" }),
+      makeScope({ id: "offline", state: "offline", reason: "offline" }),
+      makeScope({ id: "login_required", state: "login_required", reason: "login_required" }),
+      makeScope({ id: "upgrade_required", state: "unavailable", reason: "host_upgrade_required" }),
+    ];
+    expect(refreshAllQueue(scopes, BASE_NOW)).toEqual([]);
   });
-});
 
-describe("autoRefreshQueue", () => {
   it("starts one read per card: Bots confirmed on one account are read once, through the reading their card shows", () => {
     const shared = { engine: "codex" as const, sharing: "verified" as const, botIds: ["coder", "reviewer"], reason: undefined };
     const scopes = [
@@ -76,13 +75,19 @@ describe("autoRefreshQueue", () => {
       makeScope({ id: "fresh", revision: "fresh_rev", state: "ready", reason: undefined, observedAt: iso(-10_000) }),
       makeScope({ id: "research", revision: "research_rev", engine: "kimi", capability: { mode: "unsupported" }, state: "unsupported", reason: "not_adapted" }),
     ];
-    expect(autoRefreshQueue(scopes, BASE_NOW).map(item => [item.scope.id, item.group])).toEqual([
+    expect(refreshAllQueue(scopes, BASE_NOW).map(item => [item.scope.id, item.group])).toEqual([
       ["reviewer", ["coder", "reviewer"]],
       ["writer", ["writer"]],
+      ["fresh", ["fresh"]],
     ]);
-    // A shared card whose newest reading is still fresh is not read again for its older member.
+    // A fresh shared card still gets exactly one read.
     const settled = [scopes[0]!, makeScope({ ...shared, id: "reviewer", revision: "reviewer_rev", state: "ready", observedAt: iso(-10_000) })];
-    expect(autoRefreshQueue(settled, BASE_NOW)).toEqual([]);
+    expect(refreshAllQueue(settled, BASE_NOW).map(item => [item.scope.id, item.group])).toEqual([
+      ["reviewer", ["coder", "reviewer"]],
+    ]);
+    const coolingSibling = { ...settled[0]!, nextRefreshAt: iso(30_000) };
+    expect(refreshAllQueue([coolingSibling, settled[1]!], BASE_NOW)).toEqual([]);
+    expect(refreshAllQueue([coolingSibling, settled[1]!], BASE_NOW + 30_000)).toHaveLength(1);
     // The page takes the queue two at a time.
     expect(MAX_CONCURRENT_QUOTA_REFRESH).toBe(2);
   });

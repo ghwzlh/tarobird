@@ -485,10 +485,13 @@ describe("Cross-host group chat, session-based members & Orca-style group settin
       attachments: [],
       mentions: [remoteMember.botId],
     });
-    // Wait until Hub B records the bot's reply in inbox as pending retry (reply_forwarded=0)
+    // Wait for the failed forward's backoff to be persisted before overriding it.
     const pendingInbox = await waitFor(
       async () => b.hub.store.db.get<{ request_id: string; reply_forwarded: number; reply_text: string | null }>(
-        "SELECT request_id, reply_forwarded, reply_text FROM group_mail_inbox WHERE status='answered' AND reply_forwarded=0",
+        `SELECT request_id, reply_forwarded, reply_text FROM group_mail_inbox
+         WHERE conversation_id=? AND status='answered' AND reply_forwarded=0
+           AND reply_attempts>0 AND reply_next_at>0`,
+        [g1.id],
       ),
       (row) => !!row && !!row.reply_text,
     );

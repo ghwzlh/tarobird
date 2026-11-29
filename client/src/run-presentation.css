@@ -120,12 +120,12 @@
 .run-plan-marker{width:16px;height:16px;margin-top:2px;flex:none;border-radius:50%;display:inline-flex;align-items:center;justify-content:center}
 .run-plan-item.is-completed .run-plan-marker{background:var(--run-plan-complete-marker-bg);color:var(--run-plan-complete-ink)}
 .run-plan-item.is-in-progress .run-plan-marker{background:color-mix(in srgb,var(--accent) 11%,transparent);color:var(--accent)}
-.run-plan-dot{width:6px;height:6px;border-radius:50%;background:currentColor}
 .run-plan-ring{width:13px;height:13px;border-radius:50%;border:1.5px solid color-mix(in srgb,var(--muted) 52%,transparent);box-sizing:border-box}
 .run-plan-text{flex:1;min-width:0;overflow-wrap:anywhere}
 .run-plan-item.is-in-progress .run-plan-text{font-weight:550;color:var(--text)}
 .run-plan-item.is-completed .run-plan-text{text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--muted) 48%,transparent)}
 .run-plan-badge{flex:none;margin-top:1px;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--text);font-size:10.5px;font-weight:550;line-height:1.5;white-space:nowrap}
+.run-plan-item.is-awaiting-confirmation .run-plan-badge{max-width:45%;background:var(--hover);color:var(--muted);white-space:normal}
 .run-plan-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
 @media(max-width:760px),(hover:none) and (pointer:coarse){
  .run-plan-header{min-height:42px;padding:9px 11px}

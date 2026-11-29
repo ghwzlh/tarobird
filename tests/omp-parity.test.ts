@@ -412,8 +412,11 @@ describe("PR #134 parity & hardening: errors, Core/Feishu commands, discovery, c
     const cmds = gatewayCommands("omp", "", [
       { name: "compact", description: "Native compact (should not duplicate host /compact)" },
       { name: "review", description: "Run code review" },
+      { name: "fast", description: "Native model-specific fast mode" },
     ]);
     expect(cmds.filter(c => c.command === "compact")).toHaveLength(1);
+    expect(cmds.filter(c => c.command === "fast").map(c => c.description.defaultValue)).toEqual(["Native model-specific fast mode"]);
+    expect(gatewayCommands("omp").some(c => c.command === "fast")).toBe(false);
     expect(cmds.some(c => c.command === "review" && c.description.defaultValue === "Run code review")).toBe(true);
   });
 

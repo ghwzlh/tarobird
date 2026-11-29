@@ -32,7 +32,7 @@ export type ScreenQualityProfile = {
   qpBase: number; qpMax: number;
   /** Target bitrate when the encoder only offers variable-bitrate mode. */
   bitrate: number;
-  /** Only H.264 can carry this size; VP8 is never substituted for it. */
+  /** The TCP stream requires H.264 at this quality; RTP has separate negotiation. */
   h264Only: boolean;
 };
 export const SCREEN_QUALITY_PROFILES: Readonly<Record<ScreenQuality, Readonly<ScreenQualityProfile>>> = Object.freeze({

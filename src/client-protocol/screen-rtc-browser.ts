@@ -28,6 +28,37 @@ export function screenRtcCodecs(codecs: RtcCodec[] | undefined): RtcCodec[] {
   return usable.some(value => value.mimeType.toLowerCase() === "video/vp8") ? usable : [];
 }
 
+export const SCREEN_RTC_HD_PROBE_MS = 1000;
+
+/** RTP has its own codec capability, independent of the TCP WebCodecs path.
+ * A positive probe is provisional: require actual full-size decoded frames.
+ * Retry one timeout. MediaCapabilities cannot cancel a native query, so
+ * retire the timed-out result and stop waiting on session cancellation. */
+export async function screenRtcHdSupported(direction: "encoding" | "decoding", width: number, height: number, bitrate: number, framerate: number, signal: AbortSignal) {
+  const config = { type: "webrtc" as const, video: { contentType: "video/VP8", width, height, bitrate, framerate } };
+  for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
+    try {
+      const capabilities = navigator.mediaCapabilities;
+      const probe = direction === "encoding" ? capabilities.encodingInfo(config) : capabilities.decodingInfo(config);
+      const result = await new Promise<boolean | "timeout">(resolve => {
+        let settled = false;
+        const finish = (supported: boolean | "timeout") => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer); signal.removeEventListener("abort", cancel); resolve(supported);
+        };
+        const cancel = () => finish(false);
+        const timer = setTimeout(() => finish("timeout"), SCREEN_RTC_HD_PROBE_MS);
+        signal.addEventListener("abort", cancel, { once: true });
+        void probe.then(info => finish(info?.supported === true), cancel);
+        if (signal.aborted) cancel();
+      });
+      if (result !== "timeout") return result && !signal.aborted;
+    } catch { return false; }
+  }
+  return false;
+}
+
 export function screenRtcConfiguration(mode: ScreenRtcMode, ice?: ScreenRtcIce): RTCConfiguration {
   if (!ice) return { iceServers: [] };
   if (mode === "p2p") return { iceServers: [{ urls: `stun:${ice.address}:${ice.port}` }] };

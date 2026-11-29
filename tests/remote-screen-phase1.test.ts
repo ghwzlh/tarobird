@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID, sign } from "node:crypto";
+import { createHash, randomUUID, sign } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { CAPABILITIES, SERVER_CAPABILITIES } from "../src/client-protocol/index.js";
@@ -24,8 +24,10 @@ import {
 import { deviceActionProofText } from "../src/client-protocol/device-actions.js";
 import { writeScreenFrame } from "../src/client-protocol/screen-wire.js";
 import { HubServer } from "../src/hub/server.js";
-import { hashSecret } from "../src/hub/auth.js";
+import { deviceProof, hashSecret } from "../src/hub/auth.js";
 import { deviceFields, enrollTrusted, loginFor, testDevice } from "./helpers/pairing-invite.js";
+import { SCREEN_RTC_FEATURE, SCREEN_RTC_SEQUENCE_START, screenRtcOfferText } from "../src/client-protocol/screen-rtc.js";
+import { ScreenRtcReceiver } from "../client/src/screen-rtc-receiver.js";
 import { RemoteScreenViewer, type ViewerState } from "../client/src/remote-screen-viewer.js";
 import type { ScreenViewerPort, ScreenViewerTransport } from "../client/src/screen-viewer-transport.js";
 
@@ -401,6 +403,112 @@ describe("Issue #80 Phase 1: Remote screen observability & opt-in UDP boost", ()
     await hub.remoteScreen.attachViewer(joined.mediaTicket, "media", { send: () => true, configure: () => true, close: () => {} }, { route: "tcp_tailscale" });
     const tailscaleStatus = await hub.remoteScreen.status(remote.session, { udpStatus: true, route: "tcp_lan_direct" });
     expect(tailscaleStatus.udpStatus?.route).toBe("tcp_tailscale");
+  });
+
+  it("advertises relay-first on an authenticated route and keeps diagnostics with the reported session", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "screen-relay-order-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const preferRelay = vi.fn((routeId: string) => routeId === "verified_legacy");
+    const peer = { username: "x".repeat(24), credential: "y".repeat(32) };
+    const relay = { address: "127.0.0.1", port: 7443, sender: peer, viewer: peer, close: () => {}, selection: { mode: "auto" as const, relayId: "shared" } };
+    const hub = await HubServer.start({ stateDir: dir,
+      screenUdpRelay: { endpoint: () => undefined, lease: async id => id === "working" ? relay : undefined, preferRelay,
+        failure: id => id === "verified_legacy" ? "ambiguous" : "unavailable" } });
+    cleanups.push(() => hub.close());
+
+    const owner = testDevice("order_owner"), viewer = testDevice("order_viewer"), secondViewer = testDevice("order_second");
+    await hub.enrollLocalController(deviceFields(owner));
+    await enrollTrusted(hub.auth, viewer);
+    await enrollTrusted(hub.auth, secondViewer);
+    const local = await loginFor(hub.auth, owner), remote = await loginFor(hub.auth, viewer), second = await loginFor(hub.auth, secondViewer);
+    const command = { operation: "screen.configure" as const, expectedRevision: 0, enabled: true, udpBoost: true, requestId: randomUUID(),
+      grants: [viewer, secondViewer].map(device => ({ deviceId: device.deviceId, publicKey: device.publicKey, permission: "view" as const })) };
+    const statement = await hub.auth.prepareDeviceAction({ operation: "screen-grant", target: hashSecret(screenConfigureText(command)) }, local.token, local.session);
+    await hub.remoteScreen.configure(local.session, command,
+      { nonce: statement.nonce, signature: sign(null, Buffer.from(deviceActionProofText(statement)), owner.privateKey).toString("base64") });
+    const desktopId = "desktop_order";
+    const sdp = (direction: "recvonly" | "sendonly") =>
+      ["v=0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=fingerprint:sha-256 " + Array(32).fill("AA").join(":"),
+        "a=" + direction, "a=candidate:1 1 udp 1 127.0.0.1 7443 typ relay"].join("\r\n");
+    const { epoch } = hub.remoteScreen.registerService(hub.remoteScreen.serviceTicket(desktopId).ticket, {
+      desktopId, instanceId: "instance", loginSession: "login", platform: "macos", capture: "granted", accessibility: true, locked: false,
+      displays: [{ id: "d1", nativeId: "1", name: "Display", revision: 1, x: 0, y: 0, width: 1280, height: 720, scale: 1, rotation: 0 }],
+    }, { send: raw => {
+      const message = raw as { type: string; sessionId: string; nonce: string };
+      if (message.type === "rtc-offer") hub.remoteScreen.rtcAnswer(epoch, message.sessionId, message.nonce, sdp("sendonly"));
+      return true;
+    }, close: () => {} }, [SCREEN_RTC_FEATURE]);
+    const request = { desktopId, displayId: "d1", displayRevision: 1, requestId: randomUUID(), codecs: ["vp8"] };
+    const capable = { rtc: true, rtcRelayFirst: true, relayId: "verified_legacy" };
+    const join = await hub.remoteScreen.open(remote.session, request, capable);
+    expect(join.rtc).toBe(true);
+    expect(join.rtcRelayFirst).toBe(true);
+    expect(preferRelay).toHaveBeenCalledWith("verified_legacy");
+
+    // A retry from a strict older viewer must keep the original session and omit the new field.
+    const replay = await hub.remoteScreen.open(remote.session, request, { rtc: true, relayId: "verified_legacy" });
+    expect(replay.session.id).toBe(join.session.id);
+    expect(replay.rtcRelayFirst).toBeUndefined();
+    const sink = { send: () => true, configure: () => true, close: () => {} };
+    await hub.remoteScreen.attachViewer(join.controlTicket, "control", sink);
+    await hub.remoteScreen.attachViewer(join.mediaTicket, "media", sink, { relayId: "verified_legacy", route: "tcp_vps_relay" });
+    await expect(hub.remoteScreen.rtcRequest(remote.session,
+      { type: "prepare", sessionId: join.session.id, generation: join.session.generation, mode: "relay" }))
+      .rejects.toMatchObject({ code: "screen_rtc_relay_unavailable" });
+    const diagnostic = async (token: string, capable: boolean) => {
+      const response = await fetch(hub.url + "/api/screens/status?includeUdpStatus=1&screenRtc=1" + (capable ? "&includeScreenUdpRoute=1" : ""),
+        { headers: { Authorization: `Bearer ${token}` } });
+      expect(response.status).toBe(200);
+      return screenStatusSchema.parse(await response.json()).udpStatus!;
+    };
+    expect(await diagnostic(local.token, true)).toMatchObject({ relaySelection: "ambiguous", state: "fallback_tcp" });
+    expect(await diagnostic(local.token, false)).not.toHaveProperty("relaySelection");
+    expect(await diagnostic(remote.token, true)).not.toHaveProperty("relaySelection");
+
+    const healthy = await hub.remoteScreen.open(second.session, { ...request, requestId: randomUUID() }, { rtc: true });
+    await hub.remoteScreen.attachViewer(healthy.controlTicket, "control", sink);
+    await hub.remoteScreen.attachViewer(healthy.mediaTicket, "media", sink, { relayId: "working", route: "tcp_vps_relay" });
+    const scope = { sessionId: healthy.session.id, generation: healthy.session.generation };
+    const { nonce } = await hub.remoteScreen.rtcRequest(second.session, { type: "prepare", ...scope, mode: "relay" }) as { nonce: string };
+    const offer = sdp("recvonly");
+    const proof = screenRtcOfferText({ ...scope, deviceId: secondViewer.deviceId, nonce, sdp: offer, mode: "relay" });
+    const digest = createHash("sha256").update(proof).digest("base64url");
+    await hub.remoteScreen.rtcRequest(second.session, { type: "offer", ...scope, nonce, sdp: offer,
+      signature: sign(null, deviceProof(secondViewer.deviceId, nonce, digest), secondViewer.privateKey).toString("base64") });
+    const frameSequence = SCREEN_RTC_SEQUENCE_START, captureMs = Date.now();
+    hub.remoteScreen.rtcFrame(epoch, { type: "rtc-frame", sessionId: scope.sessionId, nonce, streamGeneration: 1, frameSequence, captureMs, rtpTimestamp: 1 });
+    hub.remoteScreen.viewerCommand(scope.sessionId, { type: "ack", ...scope, frameSequence });
+    hub.remoteScreen.serviceFrameConfirmed(epoch, scope.sessionId, frameSequence, captureMs, 1);
+    expect(await diagnostic(local.token, true)).toMatchObject({ relaySelection: "auto", state: "connected", tcpRoute: "tcp_vps_relay" });
+    expect(await diagnostic(local.token, false)).not.toHaveProperty("relaySelection");
+    expect(await diagnostic(remote.token, true)).toEqual({ enabled: true, state: "fallback_tcp", route: "tcp_vps_relay", reasonCode: "udp_transport_unavailable" });
+    expect(await diagnostic(second.token, true)).toEqual({ enabled: true, state: "connected", route: "udp_connected", tcpRoute: "tcp_vps_relay" });
+    await hub.remoteScreen.stop(second.session, scope.sessionId);
+    expect(await diagnostic(local.token, true)).toMatchObject({ relaySelection: "ambiguous", state: "fallback_tcp" });
+
+    await hub.remoteScreen.stop(remote.session, join.session.id);
+    const other = await hub.remoteScreen.open(remote.session, { ...request, requestId: randomUUID() }, { ...capable, relayId: "other" });
+    expect(other.rtcRelayFirst).toBeUndefined();
+    await hub.remoteScreen.stop(remote.session, other.session.id);
+
+    const direct = await fetch(hub.url + "/api/screens/sessions?screenRtc=1&screenRtcRelayFirst=1", {
+      method: "POST", headers: { Authorization: `Bearer ${remote.token}`, "content-type": "application/json", "x-relay-id": "verified_legacy" },
+      body: JSON.stringify({ ...request, requestId: randomUUID() }),
+    });
+    expect(direct.status).toBe(201);
+    expect((await direct.json()).rtcRelayFirst).toBeUndefined();
+  });
+
+  it("keeps the original direct options when the preferred relay fails", async () => {
+    const seen: unknown[] = [];
+    const receiver = new ScreenRtcReceiver({ session: { id: "screen_order", generation: "generation_order" }, rtcRelayFirst: true } as ScreenJoin, {
+      request: async request => { seen.push(request.mode); throw new Error("unreachable"); },
+      signOffer: async () => "",
+      verifyAnswer: () => false,
+    }, () => {}, () => {}, () => {}, () => {});
+    receiver.start();
+    await expect.poll(() => seen).toEqual(["relay", "lan", "tailscale", "p2p"]);
+    receiver.stop();
   });
 
   it("accepts opt-in udpBoost in screen policy/configure while preserving legacy signed command text when omitted", () => {

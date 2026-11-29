@@ -5,9 +5,10 @@ import { isLoopback } from "../hub/network.js";
 import { CONTROL_ALPN, SOURCE_CONTROL_ALPN, SCREEN_UDP_CONTROL_ALPN, DATA_ALPN, hasRelaySource, readFrames, sendFrame } from "./protocol.js";
 import { coupleSockets } from "./socket-lifecycle.js";
 
+import type { ScreenUdpRelayMode } from "../client-protocol/screen-metrics.js";
 import type { ScreenRelayPeer } from "./screen-udp.js";
 
-export type ScreenUdpLease = { address: string; port: number; sender: ScreenRelayPeer; viewer: ScreenRelayPeer; close: () => void };
+export type ScreenUdpLease = { address: string; port: number; sender: ScreenRelayPeer; viewer: ScreenRelayPeer; close: () => void; selection?: { relayId: string; mode: ScreenUdpRelayMode } };
 
 export interface RelayTunnelOptions {
   host: string; port: number; servername: string; tls: Pick<ConnectionOptions, "ca" | "cert" | "key">;
@@ -24,6 +25,7 @@ export class RelayTunnel {
   private connected = false;
   private lastPong = 0;
   private udpEndpoint?: { address: string; port: number };
+  private advertisedScreenUdp = false;
   private udpRequests = new Map<string, (accepted: boolean) => void>();
   private udpLeases = new Set<() => void>();
   constructor(readonly options: RelayTunnelOptions) {
@@ -31,6 +33,7 @@ export class RelayTunnel {
     if (!options.servername || !options.tls.ca || !options.tls.cert || !options.tls.key) throw new Error("mutual_tls_configuration_required");
   }
   get screenUdpEndpoint() { return this.udpEndpoint; }
+  get hasAdvertisedScreenUdp(): boolean { return this.advertisedScreenUdp; }
   async screenUdpLease(): Promise<ScreenUdpLease | undefined> {
     const socket = this.control, endpoint = this.udpEndpoint;
     if (!socket || socket.destroyed || !endpoint || this.udpRequests.size + this.udpLeases.size >= 4) return;
@@ -80,6 +83,7 @@ export class RelayTunnel {
         // A TCP port mapping can expose a different external port. Its
         // control/data path is valid even when this UDP endpoint is unusable.
         this.udpEndpoint = frame.port === this.options.port ? { address: frame.address, port: frame.port } : undefined;
+        if (this.udpEndpoint) this.advertisedScreenUdp = true;
       }
       else if (frame.type === "screen-udp-reply" && socket.alpnProtocol === SCREEN_UDP_CONTROL_ALPN) this.udpRequests.get(frame.id)?.(frame.accepted);
       else if (frame.type === "open" && this.connected) {

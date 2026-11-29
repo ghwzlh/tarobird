@@ -5,15 +5,18 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { probeScreenUdp } from "./screen-udp-probe.js";
 import { defaultHubDirectory } from "../hub/config.js";
-import { deployRelayWithReceipt, inspectRemoteRelay, prepareRelayDeployment, validateSshHost } from "./deploy.js";
+import { deployRelayWithReceipt, inspectRemoteRelay, prepareRelayDeployment, readInstalledScreenTransport, runRelaySsh, validateSshHost } from "./deploy.js";
+import { prepareRelayWatchdogInstall } from "./watchdog.js";
 
 const verifyScreenMedia = "On the controlled computer, enable Screen control → UDP boost (experimental). In an authorized viewer, open … → Performance overlay → Active route and look for UDP · VPS relay while frames render.";
+const viewerEntry = "Viewers keep their existing HTTPS address and pairing on upgrade. New viewers enter only the Host HTTPS address. UDP setup belongs to the server administrator.";
 const screenChoices = `Screen transport for a new relay:
-  TCP only (default): use --tcp-only or omit relay.screenUdp in non-interactive use.
+  TCP only (default): used on a fresh relay. Pass --tcp-only to choose it explicitly.
   TCP + experimental screen UDP: use --screen-udp <VPS public IPv4> or relay.screenUdp.
-Omitting the flag preserves relay.screenUdp from the deployment file.
+Apply without a flag uses the file's choice or checks the installed preference over read-only SSH. A dry run cannot resolve the installed preference.
 For screen UDP, allow IPv4 UDP on the shared tunnel port in the VPS firewall and cloud security group. Each host's HTTPS entry and the existing tunnel still use TCP.
-720p/1080p can negotiate UDP with compatible endpoints. 2K and Up to 3K currently use TCP.
+Every quality uses the existing UDP boost checkbox, off by default. 2K and Up to 3K require compatible HD UDP endpoints and keep H.264/TCP as fallback.
+${viewerEntry}
 ${verifyScreenMedia}`;
 
 function isPublicVpsIpv4(value: string): boolean {
@@ -45,7 +48,7 @@ async function chooseScreenUdpAddress(): Promise<string | undefined> {
   try {
     console.log(`Choose screen transport before applying the relay:
   1. TCP only (default). Ordinary connections and screen viewing use TCP.
-  2. TCP + experimental screen UDP. Open IPv4 UDP on the shared tunnel port. Each host's HTTPS entry still uses TCP. 720p/1080p can negotiate UDP. 2K and Up to 3K use TCP.`);
+  2. TCP + experimental screen UDP. Open IPv4 UDP on the shared tunnel port. Each viewer keeps its HTTPS address. All qualities require compatible endpoints and the Host's UDP boost checkbox.`);
     while (true) {
       const choice = await ask("Screen transport [1/2, Enter for 1, q to cancel]: ");
       if (!choice || choice === "1") return;
@@ -70,6 +73,8 @@ export async function runRelayDeploymentCli(argv: string[]): Promise<void> {
       host: { type: "string" },
       config: { type: "string" },
       "state-dir": { type: "string" },
+      unit: { type: "string" },
+      "health-port": { type: "string" },
       "dry-run": { type: "boolean" },
       "screen-udp": { type: "string" },
       "tcp-only": { type: "boolean" },
@@ -82,13 +87,31 @@ export async function runRelayDeploymentCli(argv: string[]): Promise<void> {
   if (args.values.help || !args.values.host) {
     console.log(`hub relay deploy --host <SSH alias> [--config <relay-deploy.json>] [--tcp-only | --screen-udp <public IPv4>] [--dry-run] [--human | --json]
 hub relay status --host <SSH alias>
+hub relay watchdog --host <SSH alias> --unit <existing relay.service> --health-port <existing loopback port> [--dry-run]
 Dedicated Debian/Ubuntu VPS with systemd; known SSH host and root/passwordless sudo required.
 Dry run validates inputs without connecting to SSH and prints JSON by default. Use --human for a readable plan or receipt, or --json for a single JSON document on apply.
-Interactive apply asks for a choice when neither a transport flag nor relay.screenUdp is set.
+Without a saved choice or transport flag, apply checks the VPS before prompting for a fresh interactive install.
 
 ${screenChoices}`);
     return;
   }
+  if (command === "watchdog") {
+    const { host, unit, "health-port": port, "dry-run": dryRun } = args.values;
+    if (!unit || !port || !/^\d{1,5}$/.test(port)) throw new Error("Specify --unit and --health-port for the existing relay");
+    validateSshHost(host);
+    const plan = prepareRelayWatchdogInstall(unit, Number(port));
+    if (dryRun) {
+      console.log(JSON.stringify({ unit, healthPort: Number(port), timer: plan.timer, check: plan.check }, null, 2));
+      return;
+    }
+    const script = 'if test "$(id -u)" = 0; then sh -s; else sudo -n sh -s; fi';
+    const result = (await runRelaySsh(host, script, plan.script)).trim().split("\n").at(-1);
+    if (result === `TAROBIRD_WATCHDOG ${plan.timer} enabled`) console.log(`Enabled ${plan.timer} for ${unit}.`);
+    else if (result === `TAROBIRD_WATCHDOG ${plan.timer} already-installed`) console.log(`${plan.timer} is already installed. Its enablement was preserved.`);
+    else throw new Error("The watchdog installer returned no verified receipt");
+    return;
+  }
+  if (args.values.unit || args.values["health-port"]) throw new Error("--unit and --health-port apply to relay watchdog");
   if (command === "status") { console.log(JSON.stringify(await inspectRemoteRelay(args.values.host), null, 2)); return; }
   if (command !== "deploy") throw new Error("Unknown relay deployment command");
   const { host, human, json } = args.values;
@@ -102,13 +125,17 @@ ${screenChoices}`);
     screenUdpAddress,
     tcpOnly,
     selectScreenUdpAddress: interactive ? chooseScreenUdpAddress : undefined,
+    promptForFreshInstall: interactive,
+    readInstalledScreenTransport: dryRun ? undefined : () => readInstalledScreenTransport(host),
   });
-  const { revision, ports, screenTransport } = plan.summary;
+  const { revision, ports, screenTransport, screenTransportResolved } = plan.summary;
   const udp = plan.udpCheck;
   const mode = udp ? "TCP + experimental screen UDP" : "TCP only";
   if (dryRun) {
+    const plannedTransport = screenTransportResolved ? mode
+      : "unknown offline. Apply preserves the installed VPS preference. A fresh install defaults to TCP, with a choice on an interactive terminal";
     if (human) console.log(`Relay plan for ${host} (revision ${revision})
-Planned screen transport: ${mode}.
+Planned screen transport: ${plannedTransport}.
 Per-host HTTPS (TCP): ${[ports.public, ...(ports.additionalPublic ?? [])].join(", ")}.
 Shared tunnel: TCP ${ports.tunnel}${udp ? `, screen UDP ${udp.port}` : ""}.
 
@@ -138,6 +165,7 @@ ${screenChoices}`);
   const message = [
     `Relay deployed (revision ${revision}). Host tunnel: ${health.connected ? "connected" : "not connected"}.`,
     `Configured screen transport: ${mode}.`,
+    viewerEntry,
     ...(udp ? [
       `Shared tunnel UDP ${udp.port}: ${reachable ? "reachable from this operator (STUN reply)" : "no verified reply from this operator; check the VPS firewall and cloud security group"}.`,
       `Screen UDP media: not tested. ${verifyScreenMedia}`,

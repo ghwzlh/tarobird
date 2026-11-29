@@ -44,7 +44,7 @@ export function gatewayCommands(engine: string, query = "", engineCommands: Read
     const seen = new Set<string>();
     const omp = engineCommands.flatMap(({ name, description }) => {
       const command = name.toLowerCase();
-      if (taken.has(command) || seen.has(command) || !command.startsWith(prefix)) return [];
+      if ((taken.has(command) && command !== "fast") || seen.has(command) || !command.startsWith(prefix)) return [];
       seen.add(command);
       const text = description?.trim() || name;
       return [{ command: name, description: { defaultValue: text, i18n: { en_us: text, zh_cn: text, ja_jp: text } } }];

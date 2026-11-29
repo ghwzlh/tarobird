@@ -134,6 +134,8 @@ export function applyCoreEngineEvent(
       };
     case "assistant_text":
       return appendAssistantText(state, event.text, event.delta === true);
+    case "plan_update":
+      return { ...state, plan: { todos: event.todos } };
     case "tool_use":
     case "permission_request":
       if (event.type === "permission_request" && event.toolName === "AskUserQuestion") {

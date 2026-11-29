@@ -20,7 +20,9 @@ export function RelaySetupNote() {
   useLocale();
   const prompt = [
     t("请按 TaroBird 仓库中的 docs/client/remote-access.md、docs/client/vps-relay-manual.md 和 docs/client/relay-deployment.md，为我用 VPS 中转连接现有主机。先核对现有服务，只在已授权范围内操作，保留原主机、配对和已有线路。请勿把密钥、主机或 VPS 的真实信息写入仓库。"),
-    t("新建中转前，请让我明确选择「仅 TCP（默认）」或「TCP + 实验性屏幕 UDP」，等我确认再部署。仅 TCP 也可照常连接和传屏。已有中转沿用现有设置。选择 UDP 时，只在共享隧道端口额外放行 IPv4 UDP（含云安全组）。各主机的 HTTPS 入口和原隧道继续用 TCP。720p/1080p 可协商 UDP，2K/最高 3K 当前走 TCP。"),
+    t("新建中转前，请让我明确选择「仅 TCP（默认）」或「TCP + 实验性屏幕 UDP」，等我确认再部署。仅 TCP 也可照常连接和传屏。已有中转沿用现有设置。选择 UDP 时，只在共享隧道端口额外放行 IPv4 UDP（含云安全组）。各主机的 HTTPS 入口和原隧道继续用 TCP。"),
+    t("升级时保留此主机原有的 HTTPS 地址、端口、证书和配对。查看设备只使用同一 HTTPS 地址，无需填写 UDP 端口。仅由服务器管理员处理防火墙或云安全组。"),
+    t("各画质共用原有 UDP 加速复选框，默认关闭。具备相应能力的两端才会使用 UDP，包括支持高清 UDP 的 2K 和最高 3K，否则继续使用 TCP。"),
     t("请回复手机应填写的 HTTPS 入口，并分别报告中转配置结果、从哪个网络验证了 UDP 可达性、屏幕 UDP 媒体是否连通。提示我在被控电脑的「屏幕控制设置 → UDP 加速（实验性）」开启，再用获授权的设备在查看器打开「… → 性能数据覆盖层 → 当前链路」，在画面刷新时查看是否实际走 VPS UDP。未测的项目标为未验证，只有 UDP 探测回包时请只报告可达。"),
   ].join("\n\n");
   return <aside className="relay-setup-note">

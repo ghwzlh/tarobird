@@ -1,5 +1,9 @@
 /** English Host/Gateway/Core message catalog (Chinese source key -> English text). */
 export const HOST_EN = {
+  "请先在当前对话发送一条消息，再使用 OMP Fast Mode。": "Send a message in this conversation before using OMP Fast Mode.",
+  "当前 OMP 会话未提供 Fast Mode 命令。": "Fast Mode is not available in this OMP session.",
+  "当前会话已经压缩，没有新的内容可压缩。": "This session is already compacted. There is nothing new to compact.",
+  "当前会话没有足够的内容可压缩。": "There is nothing to compact in this session yet.",
   "用法: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|cursor]": "Usage: /engine [claude|codex|kimi|deepseek|antigravity|pi|omp|cursor]",
   "已断开当前 {0} session。下一条消息会新建 session。": "Disconnected the current {0} session. Your next message creates a new session.",
   "当前没有绑定的 {0} session。": "No {0} session is currently bound.",

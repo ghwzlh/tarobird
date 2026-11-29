@@ -313,7 +313,9 @@ test('phone hosts without custom folders combine by recency and group without du
   try {
     for (const hub of [a, b]) await hub.store.db.run("INSERT INTO bots(id,name,secret_hash,online) VALUES('bot','助手','fixture',1)");
     const old = await a.store.createConversation('owner', ['bot'], '旧对话', 'old');
-    await b.store.createConversation('owner', ['bot'], '新对话', 'new');
+    const newer = await b.store.createConversation('owner', ['bot'], '新对话', 'new');
+    // Independent Hosts can create both fixtures in the same millisecond. Give the recency assertion a real ordering.
+    await a.store.db.run('UPDATE conversations SET created_at=? WHERE id=?', [newer.createdAt - 60_000, old.id]);
     await pair(page, a, 'example-mac'); await pair(page, b, '笔记本', true);
     await page.setViewportSize({ width: 390, height: 844 }); await openMobileHome(page);
     await expect(home().locator('.mh-row-title')).toHaveText(['新对话', '旧对话']);

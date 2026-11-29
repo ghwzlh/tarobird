@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod storage_probe;
+#[cfg(any(windows, test))]
+mod terminal_command_line;
 
 use serde::Deserialize;
 use std::{

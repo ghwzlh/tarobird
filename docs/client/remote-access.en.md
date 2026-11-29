@@ -50,7 +50,8 @@ deploying. Retain the existing transport settings when adding a host to a relay.
 If I choose UDP, allow IPv4 UDP on the shared tunnel port in the VPS firewall
 and cloud security group. Per-host HTTPS and the existing mTLS tunnel still use
 TCP. Compatible endpoints can negotiate UDP at 720p/1080p. 2K and Up to 3K
-currently use TCP. Follow the UDP section of the manual for a shared relay pilot.
+require HD UDP support from the Host, capture App and viewer. Otherwise
+they use H.264/TCP. Follow the UDP section of the manual for a shared relay pilot.
 Keep the Hub identity/TLS private keys, API credentials and chat data on the
 original computer. Only the explicit relay server credentials belong on the VPS.
 Configure a trusted public certificate, renewal, safe delivery and loading on

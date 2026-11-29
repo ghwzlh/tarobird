@@ -160,8 +160,14 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
         ? "unsupported"
         : !udpBoostEnabled
           ? "disabled"
-          : status.udpStatus?.state ?? "fallback_tcp";
-      const udpDetail = udpBoostEnabled ? status.udpStatus?.detail?.trim() : "";
+          : status.sessions.length === 0
+            ? "idle"
+            : status.udpStatus?.state === "connected"
+              ? "connected"
+              : status.sessions.some(session => session.state === "viewing" || session.state === "controlling")
+                ? "fallback_tcp"
+                : "waiting";
+      const udpDetail = udpState === "connected" || udpState === "fallback_tcp" ? status.udpStatus?.detail?.trim() : "";
       return <>
       <div className="screen-udp-boost">
         <div className="screen-udp-boost-row">
@@ -174,9 +180,13 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
               ? t("需更新主机")
               : !udpBoostEnabled
                 ? t("未开启 · 当前使用 TCP")
-                : udpState === "connected"
-                  ? t("已连通")
-                  : t("未连通 · 已自动回退 TCP")}
+                : udpState === "idle"
+                  ? t("已开启 · 尚无查看会话")
+                  : udpState === "waiting"
+                    ? t("已开启 · 等待画面")
+                    : udpState === "connected"
+                      ? t("已连通")
+                      : t("未连通 · 已自动回退 TCP")}
           </span>
         </div>
         <p className="screen-settings-intro">
@@ -184,15 +194,21 @@ export function RemoteScreenSettings({ connection, local, open, openBlocked, bus
             ? t("此主机需要更新后才能开启 UDP 加速。当前继续使用 TCP 传输。")
             : !udpBoostEnabled
               ? t("开启后对本机所有查看设备生效，查看端无需单独设置。取消勾选时始终使用当前 TCP 传输。")
-              : udpState === "connected"
-                ? t("UDP 媒体通道已连通，对本机所有查看设备生效。可在查看器中开启性能数据覆盖层查看实时链路指标。")
-                : status.udpStatus?.reasonCode === "udp_relay_port_closed"
-                  ? t("中继服务器的 UDP 端口未开放，请在云安全组放行已配置的 UDP 中继端口。未连通期间自动保持 TCP 传输，不会黑屏或断线。")
-                  : status.udpStatus?.reasonCode === "peer_unsupported"
-                    ? t("当前查看端或对端暂不支持 UDP 媒体通道，已自动回退 TCP 传输（不会黑屏或断线）。请更新两端应用后重试。")
-                    : t("当前没有收到 UDP 画面，查看器使用 TCP。通过 VPS 中继观看时，请检查云安全组是否放行原隧道端口的 UDP，并运行中继自检。")}
+              : udpState === "idle" || udpState === "waiting"
+                ? t("连接屏幕后，可在查看器的性能数据覆盖层查看实际链路。")
+                : udpState === "connected"
+                  ? t("当前有查看会话正在使用 UDP。可在查看器的性能数据覆盖层查看本次会话的实际链路。")
+                  : status.udpStatus?.reasonCode === "udp_relay_port_closed"
+                    ? t("中继服务器的 UDP 端口未开放，请在云安全组放行已配置的 UDP 中继端口。未连通期间自动保持 TCP 传输，不会黑屏或断线。")
+                    : status.udpStatus?.reasonCode === "peer_unsupported"
+                      ? t("当前查看端或对端暂不支持 UDP 媒体通道，已自动回退 TCP 传输（不会黑屏或断线）。请更新两端应用后重试。")
+                      : t("当前没有收到 UDP 画面。可在查看器的性能数据覆盖层查看本次会话的实际链路。")}
         </p>
         {udpDetail && <p className="screen-udp-detail">{udpDetail}</p>}
+        {udpBoostEnabled && status.udpStatus?.relaySelection === "ambiguous" && <p className="screen-udp-detail">{t("有多个合格的 UDP 中继，当前继续使用 TCP。请由主机管理员指定一个备用中继。")}</p>}
+        {udpBoostEnabled && status.udpStatus?.relaySelection === "explicit_unavailable" && <p className="screen-udp-detail">{t("指定的 UDP 备用中继当前不可用。请由主机管理员检查该中继，当前继续使用 TCP。")}</p>}
+        {udpBoostEnabled && status.udpStatus?.relaySelection === "auto" && <p className="screen-udp-detail">{t("已自动选择同一主机的备用 UDP 中继。")}</p>}
+        {udpBoostEnabled && status.udpStatus?.relaySelection === "explicit" && <p className="screen-udp-detail">{t("正在使用管理员指定的备用 UDP 中继。")}</p>}
       </div>
       {localMac && <div className="screen-system-permissions">
         <h4>{t("本机系统权限")}</h4>

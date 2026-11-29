@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { blockSchema, idSchema, jsonSchema } from "./index.js";
 
-export const botPublishSchema = z.object({ id: idSchema.optional(), conversationId: idSchema, blocks: z.array(blockSchema), status: z.enum(["pending", "streaming", "complete", "error", "deleted"]).optional(), replyTo: idSchema.optional(), version: z.number().int().positive().optional() });
+export const botPublishSchema = z.object({ id: idSchema.optional(), conversationId: idSchema, blocks: z.array(blockSchema), runPlanRefresh: z.literal(true).optional(), status: z.enum(["pending", "streaming", "complete", "error", "deleted"]).optional(), replyTo: idSchema.optional(), version: z.number().int().positive().optional() });
 export const botRuntimeStatusSchema = z.object({ engine: z.string().max(64), model: z.string().max(512), effort: z.string().max(32), workspacePath: z.string().max(4096).optional() }).refine(value => value.engine === "pi" || value.engine === "omp" || value.engine === "deepseek" || value.model.length <= 128, { path: ["model"] });
 export const instanceFrameSchema = z.discriminatedUnion("type", [
   z.object({ v: z.literal(1), type: z.literal("instance.hello"), capabilities: z.array(z.string().max(64)).max(64).optional(), botId: idSchema, secret: z.string().min(32).max(256), engine: z.string().max(64), model: z.string().max(512), effort: z.string().max(32), workspacePath: z.string().max(4096).optional() }).refine(value => value.engine === "pi" || value.engine === "omp" || value.engine === "deepseek" || value.model.length <= 128, { path: ["model"] }),

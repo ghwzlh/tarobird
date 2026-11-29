@@ -202,7 +202,7 @@ test("constraints-only quota readings expire locally without any network refresh
     await expect(coder.locator(".quota-state")).toHaveText("已读取");
     await expect(coder).toContainText("常规使用受限"); await expect(coder.getByRole("meter")).toHaveCount(0);
     const requests = f.requests();
-    await expect(coder.locator(".quota-state")).toHaveText("待更新", { timeout: 6_000 });
+    await expect(coder.locator(".quota-state")).toHaveText(/^上次读数 · /, { timeout: 6_000 }); // a stale reading says how old it is
     await expect(coder).toContainText("常规使用受限"); await expect(coder).not.toContainText("剩余 100%");
     expect(f.requests()).toBe(requests); expect(f.records.coder!.refreshes).toBe(0);
   } finally { await f.close(); }
@@ -219,7 +219,7 @@ test("constraint reset times expire the reading like the Gateway, without a refi
     await expect(coder.locator(".quota-state")).toHaveText("已读取"); await expect(constraints).toContainText("分钟后重置"); await expect(coder.locator(".quota-help")).toHaveCount(0);
     await expect(coder.locator(".quota-notice")).toHaveText("原生服务报告使用受限；窗口剩余量不代表可以继续请求。");
     const requests = f.requests();
-    await expect(coder.locator(".quota-state")).toHaveText("待更新", { timeout: 8_000 });
+    await expect(coder.locator(".quota-state")).toHaveText(/^上次读数 · /, { timeout: 8_000 });
     await expect(constraints).toContainText("常规使用受限 · 已到重置时间，等待更新"); await expect(constraints).not.toContainText("分钟后重置");
     await expect(coder.locator(".quota-notice")).toHaveText("上次读数：原生服务报告使用受限；窗口剩余量不代表可以继续请求。");
     await expect(coder.locator(".quota-help")).toContainText("/usage");
@@ -279,7 +279,7 @@ test("closing and locking quota settings discard late responses and never replay
   } finally { release(); await f.close(); }
 });
 
-test("quota discovery keeps not-loaded, unsupported, offline and partial directories distinct and auto-reads readable cards on open", async ({ page }) => {
+test("quota discovery keeps not-loaded, unsupported, offline and partial directories distinct and reads readable cards only on 刷新全部", async ({ page }) => {
   const f = await fixture(page);
   try {
     f.records.coder!.snapshot = unavailableQuota("codex", "not_loaded");
@@ -289,7 +289,9 @@ test("quota discovery keeps not-loaded, unsupported, offline and partial directo
     });
     await f.open(); const panel = page.locator(".engine-quota:visible"), coder = panel.getByRole("region", { name: "Coding Bot · Codex", exact: true });
     await expect(panel).toContainText("只返回了部分 Bot");
-    // Readable active cards without data auto-refresh once on page open without manual clicking.
+    // Opening shows what is stored and reads no engine (owner, 2026-11-29); 刷新全部 reads each readable card once.
+    await page.waitForTimeout(500); expect(f.records.coder!.refreshes).toBe(0);
+    await panel.getByRole("button", { name: "刷新全部", exact: true }).click();
     await expect.poll(() => f.records.coder!.refreshes).toBe(1);
     await expect(coder).toContainText("尚未读取原生额度");
     await expect(coder.getByRole("meter")).toHaveCount(0);
@@ -300,7 +302,7 @@ test("quota discovery keeps not-loaded, unsupported, offline and partial directo
   } finally { await f.close(); }
 });
 
-test("model quotas auto-read stale/empty cards on open and update automatically when a slow Claude answer arrives late", async ({ page }) => {
+test("model quotas read stale/empty cards on 刷新全部 and update automatically when a slow Claude answer arrives late", async ({ page }) => {
   const f = await fixture(page);
   try {
     const now = Date.now(), stamp = (delta = 0) => new Date(now + delta).toISOString();
@@ -343,7 +345,9 @@ test("model quotas auto-read stale/empty cards on open and update automatically 
     const coder = panel.getByRole("region", { name: "Coding Bot · Codex", exact: true });
     const writer = panel.getByRole("region", { name: "Writing Bot · Claude Code", exact: true });
 
-    // Both cards started reading automatically on open without clicking Refresh.
+    // Nothing is read on open; one 刷新全部 starts both cards.
+    await page.waitForTimeout(500); expect(f.records.coder!.refreshes).toBe(0);
+    await panel.getByRole("button", { name: "刷新全部", exact: true }).click();
     await expect(coder).toContainText("剩余 82%");
     await expect(coder).toContainText("3 天 17 小时");
     await expect.poll(() => claudeTimedOut).toBe(true);
@@ -395,6 +399,7 @@ test("slow Claude late-answer polling aborts on close and clears data on owner r
 
     await f.open();
     const writer = page.locator(".engine-quota:visible").getByRole("region", { name: "Writing Bot · Claude Code", exact: true });
+    await page.locator(".engine-quota:visible").getByRole("button", { name: "刷新全部", exact: true }).click();
     await expect.poll(() => claudeTimedOut).toBe(true);
     await expect(writer.locator(".quota-state")).toHaveText("正在读取…");
     await expect.poll(() => pollStarted, { timeout: 8_000 }).toBe(true);
@@ -409,6 +414,7 @@ test("slow Claude late-answer polling aborts on close and clears data on owner r
     claudeTimedOut = false;
     f.records.writer!.revision = "writer_two";
     await f.open();
+    await page.locator(".engine-quota:visible").getByRole("button", { name: "刷新全部", exact: true }).click();
     await expect.poll(() => claudeTimedOut).toBe(true);
     await expect(writer.locator(".quota-state")).toHaveText("正在读取…");
     await f.hub.store.db.run("UPDATE users SET role='member' WHERE id='owner'");
@@ -417,7 +423,7 @@ test("slow Claude late-answer polling aborts on close and clears data on owner r
   } finally { releasePoll(); await f.close(); }
 });
 
-test("auto-refresh queues ten readable cards, reads them two at a time and fills all of them", async ({ page }) => {
+test("刷新全部 queues ten readable cards, reads them two at a time and fills all of them", async ({ page }) => {
   const extraBots = Array.from({ length: 8 }, (_, index) => [`worker_${index + 1}`, `Worker ${index + 1}`, "codex"] as const);
   const f = await fixture(page, false, false, extraBots);
   try {
@@ -446,7 +452,9 @@ test("auto-refresh queues ten readable cards, reads them two at a time and fills
 
     await f.open();
     const panel = page.locator(".engine-quota:visible");
-    // All 10 readable cards refresh automatically without manual clicking.
+    await page.waitForTimeout(500); expect(activeIds.every(id => f.records[id]!.refreshes === 0)).toBe(true);
+    await panel.getByRole("button", { name: "刷新全部", exact: true }).click();
+    // All 10 readable cards refresh after one click.
     await expect.poll(() => activeIds.every(id => f.records[id]!.refreshes === 1), { timeout: 15_000 }).toBe(true);
     // MAX_CONCURRENT_QUOTA_REFRESH: the page never has more than two native reads in flight.
     expect(maxInFlight).toBeLessThanOrEqual(2);
@@ -508,19 +516,19 @@ test("Kimi quota card renders plan windows, top-up balance, and distinct 404 / A
 
     // 404 non-Kimi-For-Coding explanation keeps Refresh enabled so plan upgrades are discoverable.
     f.records.research!.snapshot = { ...unavailableQuota("kimi", "mode_not_supported", now, "other"), capability: { mode: "active", reason: "mode_not_supported" } };
-    await panel.getByRole("button", { name: "重新读取列表", exact: true }).click();
+    await panel.getByRole("button", { name: "刷新全部", exact: true }).click();
     await expect(kimi).toContainText("不是 Kimi For Coding 套餐账号");
     await expect(kimi.getByRole("button", { name: "刷新", exact: true })).toBeEnabled();
 
     // API key only explanation hides Refresh because credential mode is local-only.
     f.records.research!.snapshot = unavailableQuota("kimi", "mode_not_supported", now, "api_key");
-    await panel.getByRole("button", { name: "重新读取列表", exact: true }).click();
+    await panel.getByRole("button", { name: "刷新全部", exact: true }).click();
     await expect(kimi).toContainText("仅配置了 API Key");
     await expect(kimi.getByRole("button")).toHaveCount(0);
 
     // Not signed in explanation.
     f.records.research!.snapshot = unavailableQuota("kimi", "login_required", now, "unknown");
-    await panel.getByRole("button", { name: "重新读取列表", exact: true }).click();
+    await panel.getByRole("button", { name: "刷新全部", exact: true }).click();
     await expect(kimi).toContainText("完成引擎登录");
   } finally { await f.close(); }
 });
@@ -683,7 +691,7 @@ test("verified same-account Bots merge on a real Hub, preserve timeout/cooldown 
       };
     };
     await merged.getByRole("button", { name: "刷新", exact: true }).click();
-    await expect(merged.locator(".quota-state")).toHaveText("待更新");
+    await expect(merged.locator(".quota-state")).toHaveText(/^上次读数 · /);
     await expect(merged).toContainText("读取原生额度超时");
     await expect(merged).toContainText("上次读数：剩余 80%");
     await expect(merged).not.toContainText("剩余 62%");
@@ -715,7 +723,7 @@ test("offline Bot with cached reading keeps Refresh disabled and cached cards ap
       );
       await route.fulfill({ response, json: body });
     });
-    await panel.getByRole("button", { name: "重新读取列表", exact: true }).click();
+    await panel.getByRole("button", { name: "刷新全部", exact: true }).click();
     await expect(coder).toContainText("Bot 当前离线");
     await expect(coder).toContainText("上次读数：剩余 62%");
     await expect(coder.locator(".quota-state")).toContainText("旧读数");

@@ -3,25 +3,31 @@ import { Check, CheckCircle2, ChevronDown, ListTodo, LoaderCircle } from "lucide
 import type { RunPlanItem } from "../../src/client-protocol/run-plan.js";
 import { t, useLocale } from "./i18n.js";
 
-export function RunPlanList({ items, live = false }: { items: readonly RunPlanItem[]; live?: boolean }) {
+export function RunPlanList({
+  items,
+  mode = "snapshot",
+}: {
+  items: readonly RunPlanItem[];
+  mode?: "live" | "settled" | "snapshot";
+}) {
   useLocale();
   if (!items.length) return null;
   return <ol className="run-plan-list">
     {items.map((item, index) => {
-      const stateClass = item.status === "completed" ? "is-completed" : item.status === "in_progress" ? "is-in-progress" : "is-pending";
+      const inProgress = item.status === "in_progress";
+      const live = inProgress && mode === "live";
+      const stateClass = item.status === "completed" ? "is-completed"
+        : live ? "is-in-progress"
+          : inProgress ? "is-awaiting-confirmation" : "is-pending";
       return <li key={index} className={`run-plan-item ${stateClass}`}>
         <span className="run-plan-marker" aria-hidden="true">
           {item.status === "completed"
             ? <Check size={11} strokeWidth={2.75}/>
-            : item.status === "in_progress"
-              ? live ? <LoaderCircle size={12} className="spin"/> : <span className="run-plan-dot"/>
-              : <span className="run-plan-ring"/>}
+            : live ? <LoaderCircle size={12} className="spin"/> : <span className="run-plan-ring"/>}
         </span>
         <span className="run-plan-text">{item.content}</span>
-        {item.status === "in_progress"
-          ? live
-            ? <span className="run-plan-badge">{t("进行中")}</span>
-            : <span className="run-plan-sr-only">{t("执行中")}</span>
+        {inProgress
+          ? <span className="run-plan-badge">{live ? t("进行中") : mode === "settled" ? t("完成未确认") : t("记录为进行中")}</span>
           : <span className="run-plan-sr-only">{item.status === "completed" ? t("已完成") : t("待执行")}</span>}
       </li>;
     })}
@@ -64,9 +70,9 @@ export function RunPlanPanel({
   const allDone = completed === total && (!truncated || (knownCounts && total > items.length));
   const percent = Math.round((completed / total) * 100);
   const countLabel = truncated && !knownCounts ? `${completed}/${total}+` : `${completed}/${total}`;
-  const subtitle = !expanded
-    ? ((live ? inProgress?.content : undefined) ?? (allDone ? t("全部完成") : t("已完成 {0}/{1}", completed, total)))
-    : undefined;
+  const subtitle = !active && !allDone ? t("最后进度")
+    : !expanded ? ((live ? inProgress?.content : undefined) ?? (allDone ? t("全部完成") : t("已完成 {0}/{1}", completed, total)))
+      : undefined;
 
   return <section
     className={`run-plan-card${allDone ? " is-complete" : ""}${expanded ? " is-expanded" : " is-collapsed"}`}
@@ -97,6 +103,6 @@ export function RunPlanPanel({
     {(!allDone || expanded) && <div className="run-plan-track" aria-hidden="true">
       <div className="run-plan-fill" style={{ width: `${percent}%` }}/>
     </div>}
-    {expanded && <div className="run-plan-body"><RunPlanList items={items} live={live}/></div>}
+    {expanded && <div className="run-plan-body"><RunPlanList items={items} mode={live ? "live" : active ? "snapshot" : "settled"}/></div>}
   </section>;
 }

@@ -1,7 +1,7 @@
 import type { ScreenJoin } from "../../src/client-protocol/remote-screen.js";
 import { screenRtcAnswerText, screenRtcDirection, screenRtcHasRoute, screenRtcModeSchema, screenRtcPrepareSchema, screenRtcAnswerSchema,
-  type ScreenRtcMode, type ScreenRtcFrame } from "../../src/client-protocol/screen-rtc.js";
-import { screenRtcCodecs, screenRtcConfiguration, screenRtcGather, screenRtcSelectedRoute } from "../../src/client-protocol/screen-rtc-browser.js";
+  SCREEN_RTC_HD_MAX_FPS, type ScreenRtcMode, type ScreenRtcFrame } from "../../src/client-protocol/screen-rtc.js";
+import { screenRtcCodecs, screenRtcConfiguration, screenRtcGather, screenRtcHdSupported, screenRtcSelectedRoute } from "../../src/client-protocol/screen-rtc-browser.js";
 import { screenQualityProfile } from "../../src/client-protocol/screen-quality.js";
 import { anySignal, timeoutSignal } from "./abort-signals.js";
 
@@ -13,6 +13,7 @@ export type ScreenRtcSignaling = {
 };
 type RtcRoute = NonNullable<ReturnType<typeof screenRtcSelectedRoute>>;
 export type RtcDraw = { picture: CanvasImageSource; width: number; height: number; route: RtcRoute; stamp?: ScreenRtcFrame };
+export type RtcFailure = "relay_unavailable" | "signaling" | "ice" | "dtls" | "media";
 export type RtcStats = { bytes: number; dropped: number; codec: "h264" | "vp8" | "" };
 
 type Attempt = {
@@ -31,15 +32,25 @@ export class ScreenRtcReceiver {
   private attempt?: Attempt;
   private statsTimer?: ReturnType<typeof setInterval>;
   private started = false;
+  private requiredSize?: { width: number; height: number };
 
   constructor(private readonly join: ScreenJoin, private readonly signaler: ScreenRtcSignaling,
     private readonly onDraw: (value: RtcDraw) => void, private readonly onReceipt: (stamp: ScreenRtcFrame) => void,
-    private readonly onStats: (value: RtcStats) => void, private readonly onFallback: () => void) {}
+    private readonly onStats: (value: RtcStats) => void, private readonly onFallback: () => void,
+    private readonly onFailure: (stage: RtcFailure) => void = () => {}) {}
 
-  start(): void {
-    if (this.started || this.life.signal.aborted) return;
+  async start(tcpSize?: { width: number; height: number }): Promise<boolean> {
+    const signal = this.life.signal, profile = screenQualityProfile(this.join.quality);
+    if (this.started || signal.aborted || (profile.h264Only && !tcpSize)) return false;
     this.started = true;
+    // The authenticated TCP picture establishes the expected physical size.
+    // Ask only about this orientation, then reject any scaled-down HD frame.
+    if (profile.h264Only && tcpSize) {
+      const { width, height } = this.requiredSize = { width: tcpSize.width, height: tcpSize.height };
+      if (!await screenRtcHdSupported("decoding", width, height, profile.bitrate, SCREEN_RTC_HD_MAX_FPS, signal) || signal.aborted) return false;
+    }
     void this.run();
+    return true;
   }
 
   receive(stamp: ScreenRtcFrame): void {
@@ -54,17 +65,23 @@ export class ScreenRtcReceiver {
     if (a.stamps.size > 120) a.stamps.delete(a.stamps.keys().next().value!);
   }
 
-  stop(): void {
+  stop(failure?: RtcFailure): void {
     this.life.abort();
-    if (this.attempt) void this.retire(this.attempt);
+    if (this.attempt) void this.retire(this.attempt, failure);
   }
 
   private async run() {
+    let lastFailure: RtcFailure = "signaling";
     const { id: sessionId, generation } = this.join.session;
-    for (const mode of screenRtcModeSchema.options) {
+    const order = screenRtcModeSchema.options;
+    // Only a Host that confirmed the viewer's declared media alternate may
+    // put relay first. A failed attempt still retires before trying direct ICE.
+    const modes: ScreenRtcMode[] = this.join.rtcRelayFirst ? ["relay", ...order.filter(mode => mode !== "relay")] : order;
+    for (const mode of modes) {
       if (this.life.signal.aborted) break;
       let nonce: string | undefined;
       let a: Attempt | undefined;
+      let stage: "signaling" | "gathering" | "picture" = "signaling";
       try {
         const attemptSignal = anySignal([this.life.signal, timeoutSignal(13_000)]);
         const prepared = screenRtcPrepareSchema.parse(await this.signaler.request({ type: "prepare", sessionId, generation, mode }, attemptSignal));
@@ -75,7 +92,9 @@ export class ScreenRtcReceiver {
         a = this.attempt = { mode, nonce, pc, video, painted: false, lastPaintAt: 0, stamps: new Map() };
         this.watch(a);
         pc.addTransceiver("video", { direction: "recvonly" }).setCodecPreferences(screenRtcCodecs(RTCRtpReceiver.getCapabilities("video")?.codecs));
+        stage = "gathering";
         const sdp = await screenRtcGather(pc, await pc.createOffer(), mode, attemptSignal);
+        stage = "signaling";
         const proof = await this.signaler.signOffer(this.join.session, nonce, mode, sdp);
         const answer = screenRtcAnswerSchema.parse(await this.signaler.request({ type: "offer", sessionId, generation, nonce, sdp, signature: proof }, attemptSignal));
         if (attemptSignal.aborted) throw attemptSignal.reason;
@@ -83,13 +102,23 @@ export class ScreenRtcReceiver {
           nonce, mode, offer: sdp, sdp: answer.sdp });
         if (!screenRtcDirection(answer.sdp, "sendonly") || !screenRtcHasRoute(answer.sdp, mode, prepared.ice) || !this.signaler.verifyAnswer(signed, answer.signature)) throw new Error("screen_rtc_proof_invalid");
         await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+        stage = "picture";
         await this.waitForPicture(a, mode === "relay" ? 4200 : 1800, attemptSignal);
         return;
-      } catch {
+      } catch (error) {
+        if (stage === "picture" && a) {
+          lastFailure = a.pc.connectionState === "connected" ? "media"
+            : a.pc.iceConnectionState === "connected" || a.pc.iceConnectionState === "completed" ? "dtls" : "ice";
+        } else if (mode === "relay" && error instanceof Error && error.message === "screen_rtc_relay_unavailable") {
+          lastFailure = "relay_unavailable";
+        } else {
+          lastFailure = stage === "gathering" ? "ice" : "signaling";
+        }
         if (a) await this.retire(a);
         else if (nonce) await this.release(nonce);
       }
     }
+    if (!this.life.signal.aborted) this.onFailure(lastFailure);
   }
 
   private waitForPicture(a: Attempt, ms: number, signal: AbortSignal): Promise<void> {
@@ -120,7 +149,11 @@ export class ScreenRtcReceiver {
     const next: VideoFrameRequestCallback = (_now, meta) => {
       if (this.attempt !== a) return;
       a.callback = video.requestVideoFrameCallback(next);
-      if (!a.route || !Number.isInteger(meta.rtpTimestamp) || !this.sizeValid(meta.width, meta.height)) return;
+      if (!a.route || !Number.isInteger(meta.rtpTimestamp)) return;
+      if (!this.sizeValid(meta.width, meta.height)) {
+        if (a.painted && this.requiredSize) void this.retire(a);
+        return;
+      }
       const timestamp = meta.rtpTimestamp!;
       a.lastPicture = { timestamp, width: meta.width, height: meta.height };
       const stamp = a.stamps.get(timestamp);
@@ -137,7 +170,7 @@ export class ScreenRtcReceiver {
     let busy = false;
     this.statsTimer = setInterval(() => {
       if (this.attempt !== a || busy) return;
-      if (a.painted && (performance.now() - a.lastPaintAt > 2000 || pc.connectionState === "failed")) { void this.retire(a); return; }
+      if (a.painted && (performance.now() - a.lastPaintAt > 2000 || pc.connectionState === "failed")) { void this.retire(a, "media"); return; }
       busy = true;
       void pc.getStats().then(report => {
         if (this.attempt !== a) return;
@@ -147,7 +180,7 @@ export class ScreenRtcReceiver {
         const local = selected && report.get(selected.localCandidateId), remote = selected && report.get(selected.remoteCandidateId);
         const route = screenRtcSelectedRoute(transport?.dtlsState, local, remote);
         a.route = (a.mode === "relay") === (route === "udp_vps_relay") ? route : undefined;
-        if (a.painted && !a.route) { void this.retire(a); return; }
+        if (a.painted && !a.route) { void this.retire(a, "media"); return; }
         if (a.painted && live) {
           const codec = report.get(live.codecId)?.mimeType?.toLowerCase();
           this.onStats({ bytes: live.bytesReceived ?? 0, dropped: live.framesDropped ?? 0, codec: codec === "video/h264" ? "h264" : codec === "video/vp8" ? "vp8" : "" });
@@ -157,6 +190,7 @@ export class ScreenRtcReceiver {
   }
 
   private sizeValid(width: number, height: number) {
+    if (this.requiredSize) return width === this.requiredSize.width && height === this.requiredSize.height;
     const display = this.join.session.display, quality = screenQualityProfile(this.join.quality);
     return width > 0 && height > 0 && Math.max(width, height) <= quality.longEdge && width * height <= quality.area
       && Math.abs(width / height - display.width / display.height) <= .03;
@@ -168,7 +202,7 @@ export class ScreenRtcReceiver {
     this.onDraw({ picture, width, height, route: a.route, stamp });
   }
 
-  private async retire(a: Attempt) {
+  private async retire(a: Attempt, failure?: RtcFailure) {
     if (this.attempt !== a) return;
     this.attempt = undefined;
     clearInterval(this.statsTimer);
@@ -176,6 +210,7 @@ export class ScreenRtcReceiver {
     a.video.srcObject = null; a.video.remove();
     a.pc.close();
     if (a.painted) this.onFallback();
+    if (failure) this.onFailure(failure);
     await this.release(a.nonce);
   }
 

@@ -1,3 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { EngineTurnCancelledError } from "./adapter.js";
+import { KimiContinuationPlanReader, parseKimiWireRecord } from "./kimi-plan-wire.js";
 import { wholeFilePatch } from "../core/recorded-diff.js";
 import { KimiHistoryError, KimiHistoryReplay, kimiHistoryRejection } from "./kimi-history.js";
 import { isLogicalSessionId as isHostLogicalSessionId } from "../runtime/logical-session.js";
@@ -344,6 +347,14 @@ type KimiBackgroundContinuationWaiter = {
   abortHandler?: () => void;
 };
 
+type KimiPlanOwner = {
+  reader: KimiContinuationPlanReader;
+  onEngineEvent: NonNullable<PendingKimiTurn["onEngineEvent"]>;
+  abortSignal?: AbortSignal;
+  planRetries: Map<string, { taskId: string; controller: AbortController }>;
+  publishedPlan?: { review: number; snapshots: number };
+};
+
 type KimiWorker = {
   initialized?: InitializeResponse;
   configOptions?: SessionConfigOption[];
@@ -363,6 +374,7 @@ type KimiWorker = {
   stderrDecoder: TextDecoder;
   stderrTail: string;
   pendingTurn: PendingKimiTurn | null;
+  foregroundPlanOwner?: KimiPlanOwner;
   /** Foreground turns that obtained this worker and have not finished. Covers
    *  the gap before pendingTurn is installed, so no idle release kills it. */
   turnReservations: number;
@@ -423,6 +435,7 @@ const DEFAULT_BACKGROUND_TASK_MAX_AGE_MS = 6 * 60 * 60_000;
 const DEFAULT_BACKGROUND_TASK_TOMBSTONE_TTL_MS = 6 * 60 * 60_000;
 const MAX_BACKGROUND_TASK_OUTPUT_BYTES = 64 * 1024;
 const MAX_KIMI_WIRE_TAIL_BYTES = 256 * 1024;
+const KIMI_PLAN_RETRY_DELAYS_MS = [0, 50, 150, 300, 500, 1_000] as const;
 const DEFAULT_ACP_TERMINAL_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_ACP_TERMINAL_OUTPUT_BYTES = 64 * 1024 * 1024;
 const SUBAGENT_NOTIFICATION_GRACE_MS = 250;
@@ -969,17 +982,6 @@ async function readKimiWireTailLines(wirePath: string): Promise<string[]> {
     return [];
   } finally {
     await handle?.close().catch(() => undefined);
-  }
-}
-
-function parseKimiWireRecord(line: string): Record<string, unknown> | undefined {
-  try {
-    const parsed = JSON.parse(line) as unknown;
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : undefined;
-  } catch {
-    return undefined;
   }
 }
 
@@ -3647,12 +3649,8 @@ export class KimiAcpAdapter implements CodexAdapter {
         pending.failurePromise,
       ]);
       pending.promptReturned = true;
-      if (result.stopReason === "cancelled") {
-        throw pending.stopError ?? new Error("Kimi ACP turn was cancelled");
-      }
-      if (result.stopReason !== "end_turn") {
-        throw new Error(`Kimi ACP stopped the turn with reason ${result.stopReason}`);
-      }
+      // ACP can deliver a confirmed plan immediately before any terminal
+      // response. Drain accepted updates before retiring this turn.
       await Promise.race([
         this.drainKimiSessionUpdates(worker),
         pending.failurePromise,
@@ -3667,6 +3665,12 @@ export class KimiAcpAdapter implements CodexAdapter {
         pending.failurePromise,
         pending.interruptionPromise,
       ]);
+      if (result.stopReason === "cancelled") {
+        throw pending.stopError ?? new EngineTurnCancelledError("Kimi ACP turn was cancelled");
+      }
+      if (result.stopReason !== "end_turn") {
+        throw new Error(`Kimi ACP stopped the turn with reason ${result.stopReason}`);
+      }
       let text = pending.assistantText.trim();
       if (!text && !pending.engineActivity && (pending.kimiTurnId === undefined || pending.queuedPromptId !== undefined)) {
         // No update and no started turn: Kimi either queued this prompt behind
@@ -3911,8 +3915,12 @@ export class KimiAcpAdapter implements CodexAdapter {
     }
 
     if (update.sessionUpdate === "plan") {
+      // Kimi publishes the committed checklist separately from the TodoList
+      // call. Its arguments, tool receipt and turn end never imply item completion.
       if (pending) this.queueEngineEvent(pending, {
-        type: "tool_use", toolName: "TodoWrite", toolInput: { todos: update.entries }, sessionId,
+        type: "plan_update",
+        todos: update.entries.map(({ content, status }) => ({ content, status })),
+        sessionId,
       });
       return;
     }
@@ -4522,6 +4530,9 @@ export class KimiAcpAdapter implements CodexAdapter {
     worker: KimiWorker,
     stopped: { taskId: string; reason?: string },
   ): Promise<void> {
+    for (const retry of worker.foregroundPlanOwner?.planRetries.values() ?? []) {
+      if (retry.taskId === stopped.taskId) retry.controller.abort();
+    }
     const task = worker.backgroundTasks.get(stopped.taskId);
     const continuation = worker.backgroundContinuations.get(stopped.taskId);
     if (
@@ -4628,6 +4639,14 @@ export class KimiAcpAdapter implements CodexAdapter {
         : { turnId: event.turnId, originKind: event.originKind };
       if (pending && ownPrompt) {
         pending.kimiTurnId = event.turnId;
+        if (event.originKind === "user") {
+          worker.foregroundPlanOwner = pending.onEngineEvent
+            ? {
+                reader: new KimiContinuationPlanReader(event.turnId), onEngineEvent: pending.onEngineEvent,
+                abortSignal: pending.abortSignal, planRetries: new Map(),
+              }
+            : undefined;
+        }
         pending.notifyKimiTurn?.();
       }
       worker.tools.clear();
@@ -5088,6 +5107,9 @@ export class KimiAcpAdapter implements CodexAdapter {
         this.armKimiContinuationFallback(worker, continuation);
         return;
       }
+      // The native store can commit progress while this review is still open.
+      // Reuse this continuation's existing wire check to surface those writes.
+      void this.publishKimiContinuationPlans(worker, continuation, true).catch(() => undefined);
       if (this.hasInternalStageForContinuation(worker, continuation.taskId)) {
         this.armKimiContinuationFallback(worker, continuation);
         return;
@@ -5121,6 +5143,49 @@ export class KimiAcpAdapter implements CodexAdapter {
     await this.finishKimiBackgroundContinuation(worker, continuation, pendingTerminal ?? {
       status: continuation.status === "failed" ? "failed" : "completed",
     });
+  }
+
+  private async publishKimiContinuationPlans(
+    worker: KimiWorker,
+    continuation: KimiBackgroundContinuation,
+    activeReview = false,
+  ): Promise<void> {
+    const owner = worker.foregroundPlanOwner;
+    const sessionId = worker.currentSessionId;
+    const reviewId = continuation.reviewTurnId;
+    const order = Number(reviewId);
+    if (!owner || !sessionId || !reviewId || !Number.isSafeInteger(order) || order <= 0
+      || (continuation.sessionId && continuation.sessionId !== sessionId)) return;
+    const retry = activeReview ? undefined : new AbortController();
+    if (retry && owner.planRetries.has(reviewId)) return;
+    const stillOwned = () => !worker.removed && worker.currentSessionId === sessionId && worker.foregroundPlanOwner === owner
+      && !owner.abortSignal?.aborted && !retry?.signal.aborted && order >= (owner.publishedPlan?.review ?? 0)
+      && (!activeReview || (worker.activeHookTurn?.turnId === reviewId && worker.activeHookTurn.continuationTaskId === continuation.taskId
+        && !worker.activeHookTurn.terminalObserved && worker.backgroundContinuations.get(continuation.taskId) === continuation));
+    if (!stillOwned()) return;
+    if (retry) owner.planRetries.set(reviewId, { taskId: continuation.taskId, controller: retry });
+    try {
+      for (const ms of activeReview ? [0] : KIMI_PLAN_RETRY_DELAYS_MS) {
+        if (!stillOwned()) return;
+        if (ms) await delay(ms, undefined, { ref: false, signal: retry?.signal });
+        if (!stillOwned()) return;
+        const wirePaths = await listKimiSessionWirePaths(this.engineHomePath, sessionId);
+        if (!stillOwned()) return;
+        const observed = await owner.reader.read(wirePaths, reviewId, continuation.taskId, activeReview);
+        for (const [index, todos] of observed.snapshots.entries()) {
+          if (!stillOwned()) return;
+          const published = owner.publishedPlan;
+          if (published?.review === order && index < published.snapshots) continue;
+          // The periodic read and terminal read can overlap. Claim each
+          // committed snapshot before awaiting delivery.
+          owner.publishedPlan = { review: order, snapshots: index + 1 };
+          await this.emitEngineEvent(owner.onEngineEvent, { type: "plan_update", continuation: true, todos, sessionId });
+        }
+        if (observed.state !== "pending") return;
+      }
+    } finally {
+      if (retry) owner.planRetries.delete(reviewId);
+    }
   }
 
   private async finishKimiBackgroundContinuation(
@@ -5185,6 +5250,11 @@ export class KimiAcpAdapter implements CodexAdapter {
       taskOriginReviewStarted: continuation.taskOriginReviewStarted === true,
       suppressUserDelivery,
     });
+    // Stop can arrive before the wire commits the final snapshot. Retry in
+    // the background; completing it must never hold report or file delivery.
+    if (terminal.status === "completed" && continuation.status !== "cancelled" && sourceTask?.status !== "cancelled") {
+      void this.publishKimiContinuationPlans(worker, continuation).catch(() => undefined);
+    }
     const recoveredAssistantText = continuation.taskOriginReviewStarted
       && deliverySessionId
       && continuation.reviewTurnId
@@ -5278,6 +5348,11 @@ export class KimiAcpAdapter implements CodexAdapter {
       return;
     }
     if (event.hookEventName === "Interrupt") {
+      const retry = event.turnId && worker.foregroundPlanOwner?.planRetries.get(event.turnId);
+      if (retry) {
+        retry.controller.abort();
+        if (worker.activeHookTurn?.turnId !== event.turnId) return;
+      }
       await this.handleKimiHookTerminal(worker, {
         status: "failed",
         ...(event.reason ? { errorText: event.reason } : { note: "review_interrupted" as const }),
@@ -6200,6 +6275,7 @@ export class KimiAcpAdapter implements CodexAdapter {
   }
 
   private withDiagnostics(worker: KimiWorker, error: Error): Error {
+    if (error instanceof EngineTurnCancelledError) return error;
     const normalized = normalizeKimiAcpError(error);
     const stderr = worker.stderrTail.trim();
     if (!stderr || normalized.message.includes(stderr)) {

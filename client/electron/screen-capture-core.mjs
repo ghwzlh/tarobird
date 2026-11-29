@@ -172,7 +172,7 @@ export function createCaptureCore(env) {
       const level = screenH264EncoderCodec(width, height, fps);
       if (session.codecs.includes('h264') && declared && level) candidates.push({ codec: 'h264', codecString: declared, fps, config: { codec: level, avc: { format: 'annexb' }, hardwareAcceleration: 'prefer-hardware' } });
     }
-    // A size only H.264 can carry is never silently re-encoded as something else.
+    // HD keeps its negotiated H.264 TCP codec even when RTP uses VP8.
     if (session.codecs.includes('vp8') && !session.profile.h264Only) for (const fps of rates) candidates.push({ codec: 'vp8', codecString: 'vp8', fps, config: { codec: 'vp8' } });
     for (const candidate of candidates) {
       // Quantizer mode: VideoToolbox's bitrate modes held output for seconds at

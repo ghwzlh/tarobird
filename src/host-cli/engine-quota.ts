@@ -60,7 +60,7 @@ export const QUOTA_REASON_TEXT: Record<QuotaReason, Text> = {
   login_required: ["请先在运行主机上完成引擎登录，再刷新。", "Sign in to the engine on the Host, then refresh."],
   auth_changed: ["授权信息已变化，旧额度已清除。请核对后再次刷新。", "Authorization changed and previous quotas were cleared. Check the authorization, then refresh again."],
   scope_unverifiable: ["无法从运行主机的凭据文件确认当前账号（例如登录保存在系统钥匙串），读数不会保留；刷新时由引擎原生接口当场核对一次，只有原生回包能把当前用户、前后两次的工作区和这次用量对应到同一账号时才展示读数。", "The current account cannot be confirmed from the running Host's credential files (for example, a login stored in the system keychain). Readings are not retained; a refresh checks once through the engine's native interface, and a reading is shown only when the native replies tie the current user, the workspace before and after, and this usage snapshot to the same account."],
-  offline: ["Bot 当前离线，连接恢复后重新读取列表。", "This Bot is offline. Reload the list after it reconnects."],
+  offline: ["Bot 当前离线，连接恢复后可刷新额度。", "This Bot is offline. Refresh its quota after it reconnects."],
   timeout: ["读取原生额度超时，可稍后再刷新。", "Reading native quotas timed out. Try refreshing later."],
   cancelled: ["本次读取已取消，可重新刷新。", "This read was cancelled. You can refresh again."],
   rate_limited: ["原生服务暂时限制读取，请等待后再刷新。", "The native service is limiting reads. Wait before refreshing again."],

@@ -136,7 +136,7 @@ it("allows an immediate stop on a live socket after cache retirement but never q
   expect(ws.send).toHaveBeenCalledOnce();
 });
 
-it.each([true, false])("requests UDP screen status only when advertised (supported=%s)", async supported => {
+it.each([true, false])("requests UDP status and relay selection only when advertised (supported=%s)", async supported => {
   const ws = socket();
   io.socket.mockReturnValue(ws);
   const { connection, cache, connect } = fixture(async () => {});
@@ -161,6 +161,6 @@ it.each([true, false])("requests UDP screen status only when advertised (support
   Reflect.set(connection, "screenRequest", request);
   await connection.screenStatus();
   expect(request).toHaveBeenCalledWith(supported
-    ? "/api/screens/status?includeWindows=1&includeUdpStatus=1&screenRtc=1"
+    ? "/api/screens/status?includeWindows=1&includeUdpStatus=1&screenRtc=1&includeScreenUdpRoute=1"
     : "/api/screens/status?includeWindows=1");
 });
