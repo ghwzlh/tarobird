@@ -94,6 +94,46 @@ Private GitHub updates use `TAROBOT_GITHUB_REPOSITORY` and
 Windows production without signed updates is explicitly supported; it does not
 pretend that an unsigned installer has an authenticated automatic-update feed.
 
+Desktop artifact downloads honor `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and
+their lowercase forms. Set these in the build terminal when a proxy is needed;
+Git, npm and Windows system proxy settings alone do not configure Node fetch.
+Use the HTTP/Mixed port shown by your proxy application, not a SOCKS-only port.
+Do not commit local proxy addresses or credentials. On PowerShell:
+
+```powershell
+$proxyPort = Read-Host 'HTTP or Mixed proxy port'
+$env:HTTP_PROXY = "http://127.0.0.1:$proxyPort"
+$env:HTTPS_PROXY = $env:HTTP_PROXY
+$env:NO_PROXY = 'localhost,127.0.0.1,::1'
+```
+
+Electron, bundled Node/SQLite and the fixed NSIS plugin retry transient network
+failures up to three attempts. Partial Electron downloads never replace the
+completed file; checksum verification remains enabled, and certificate, 404 and
+integrity errors are not retried. Persistent errors identify the download host,
+artifact path and error code without proxy credentials or URL query strings.
+Regression coverage is in `client/electron/tests/build-download.test.mjs`,
+included in `npm run test:electron --prefix client`. Headless CLI behavior is
+unchanged: this helper is used only while preparing desktop artifacts.
+
+After a failed build, retain the Electron/Node cache and Rust target directories,
+but choose a fresh `TAROBOT_DESKTOP_OUTPUT`: packaging intentionally refuses to
+overwrite a partly populated application directory. A source fix must be
+committed before a production retry; the clean-source binding is not bypassed.
+Windows assembles the package directly in its fresh final output directory,
+avoiding the packager's whole-directory rename while extracted/resource-edited
+files may still be held open. Mac retains its existing temporary package layout.
+
+Windows download verification on 2026-11-29: eight download regressions and the
+NSIS plugin verification test passed, including an actual local proxy tunnel,
+mid-body reset recovery and checksum rejection through Electron's download API.
+The unmodified Electron downloader failed the same simulated disconnect. The
+real pinned Electron 45.3.0 win32-x64 archive and NSIS plugin downloaded and
+verified; an isolated development package completed with embedded frontend
+verification. Host build and diff checks passed. Broader installer tests still
+have Windows path/CRLF and fixture prerequisites failures; these are not a full
+suite pass. No production installer, installation or release was performed.
+
 The hosted Mac workflow prepares an ephemeral runner-only keychain with secrets
 `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`,
 `APPLE_NOTARY_PRIVATE_KEY`, and variables `TAROBOT_APPLE_TEAM_ID`,

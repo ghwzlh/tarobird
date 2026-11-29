@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import AdmZip from 'adm-zip';
 import { preparationEnvironment } from './build-environment.mjs';
 import { assertWindowsX64, prepareDesktopPty } from './prepare-desktop-pty.mjs';
+import { fetchBuildBytes } from './build-download.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
@@ -20,9 +21,7 @@ await mkdir(cache, { recursive: true });
 async function download(url, file, expected) {
   let bytes = await readFile(file).catch(() => undefined);
   if (!bytes || createHash('sha256').update(bytes).digest('hex') !== expected) {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Runtime download failed: ${response.status}`);
-    bytes = Buffer.from(await response.arrayBuffer());
+    bytes = await fetchBuildBytes(url);
     if (createHash('sha256').update(bytes).digest('hex') !== expected) throw new Error('Runtime archive integrity failed');
     await writeFile(file, bytes);
   }

@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { fetchBuildBytes } from '../../scripts/build-download.mjs';
 
 export const TEMPLATE_DIR = fileURLToPath(new URL('../windows-electron/', import.meta.url));
 export const TEMPLATE_FILES = ['installer.nsi', 'installer-hooks.nsh', 'installer-diagnostics.nsh', 'installer-notes.nsh', 'installer-language.nsh', 'utils.nsh', 'FileAssociation.nsh', 'English.nsh', 'SimpChinese.nsh'];
@@ -72,17 +73,7 @@ export async function setupNsisPlugins({ pluginsDir = DEFAULT_PLUGINS_DIR, fetch
   const current = await lstat(target).catch(() => undefined);
   if (current?.isFile() && !current.isSymbolicLink() && pinned(await readFile(target))) return { path: target, downloaded: false };
   if (current && (!current.isFile() || current.isSymbolicLink())) throw new Error(`Refusing to replace a non-file at ${target}`);
-  const response = await fetchImpl(NSIS_TAURI_UTILS.url, { redirect: 'follow' });
-  if (!response.ok) throw new Error(`nsis_tauri_utils.dll download failed: HTTP ${response.status}`);
-  const declared = Number(response.headers?.get?.('content-length'));
-  if (Number.isFinite(declared) && declared > NSIS_TAURI_UTILS.size) throw new Error('nsis_tauri_utils.dll download is larger than pinned');
-  const chunks = []; let length = 0;
-  for await (const chunk of response.body) {
-    length += chunk.length;
-    if (length > NSIS_TAURI_UTILS.size) throw new Error('nsis_tauri_utils.dll download is larger than pinned');
-    chunks.push(Buffer.from(chunk));
-  }
-  const bytes = Buffer.concat(chunks, length);
+  const bytes = await fetchBuildBytes(NSIS_TAURI_UTILS.url, { fetchImpl, maxBytes: NSIS_TAURI_UTILS.size });
   if (!pinned(bytes)) throw new Error('nsis_tauri_utils.dll does not match the pinned tauri-bundler plugin');
   await mkdir(pluginsDir, { recursive: true });
   const temporary = path.join(pluginsDir, `.nsis_tauri_utils.${process.pid}.${Date.now()}.tmp`);

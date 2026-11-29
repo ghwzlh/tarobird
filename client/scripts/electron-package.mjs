@@ -11,6 +11,7 @@ import { isolatedRoot } from '../electron/isolation.mjs';
 import { ELECTRON_RIGHTS, electronSigningRole, credentialCodeIdentifier, electronSignable } from './electron-signing-policy.mjs';
 import { entitlementsPlist } from './macos-signing.mjs';
 import { verifyElectronShell } from './verify-electron-shell.mjs';
+import { configureBuildProxy, createBuildDownloader } from '../../scripts/build-download.mjs';
 
 const exec = promisify(execFile), client = fileURLToPath(new URL('..', import.meta.url));
 // ESM main also bundles CommonJS dependencies such as ws. Give esbuild's
@@ -20,6 +21,7 @@ export const desktopMainBundleOptions = Object.freeze({
   banner: { js: "import { createRequire as __tarobotCreateRequire } from 'node:module'; const require = __tarobotCreateRequire(import.meta.url);" },
 });
 export async function packageDesktop(options) {
+  configureBuildProxy();
   const root = await isolatedRoot(options.out), cache = await isolatedRoot(options.cache);
   const platform = options.platform ?? process.platform, arch = options.arch ?? process.arch;
   if (!['darwin', 'win32'].includes(platform) || !['arm64', 'x64'].includes(arch)) throw new Error('unsupported_desktop_target');
@@ -78,7 +80,10 @@ export async function packageDesktop(options) {
   const paths = await packager({ dir: source, name: 'TaroBird', executableName: 'tarocub-client',
     platform, arch, appBundleId: identifier, appVersion: pkg.version, buildVersion: pkg.version,
     electronVersion: pkg.devDependencies.electron, out: path.join(root, 'packages'), overwrite: false,
-    tmpdir: path.join(root, 'packager.noindex'), download: { cacheRoot: cache },
+    // Windows can retain file handles after extraction/resource editing. Build
+    // in the fresh final directory instead of renaming the whole live tree.
+    tmpdir: platform === 'win32' ? false : path.join(root, 'packager.noindex'),
+    download: { cacheRoot: cache, downloader: createBuildDownloader() },
     icon: path.join(client, 'src-tauri/icons', platform === 'darwin' ? 'icon.icns' : 'icon.ico'),
     asar: true, asarIntegrityDigest: true, prune: false, extraResource: [native, host],
     appCategoryType: 'public.app-category.productivity', darwinDarkModeSupport: true,
