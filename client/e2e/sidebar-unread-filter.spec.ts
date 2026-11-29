@@ -317,6 +317,10 @@ test("本主机 is a fourth filter choice: every chat of the current Host, follo
     // One Host: nothing to narrow.
     await expect(hostChip).toHaveCount(0);
     await pair(page, b, "studio-b", true);
+    // Keep a read selection on both Hosts before publishing unread messages.
+    // Otherwise the first visit to B can open its newest unread chat and mark it read.
+    await row(readB.id).click();
+    await expect(workspace(page).getByRole("heading", { name: "Gamma Read", exact: true })).toBeVisible();
     await row(readA.id).click();
     await expect(workspace(page).getByRole("heading", { name: "Alpha Read", exact: true })).toBeVisible();
     await a.store.publishBotMessage("alpha", { conversationId: unreadA.id, blocks: [{ type: "text", text: "Unread A" }] });

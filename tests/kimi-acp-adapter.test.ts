@@ -476,7 +476,7 @@ function adapterOptions(harness: ReturnType<typeof createHarness>) {
     childEnv: { ...process.env, BRAVE_API_KEY: "", BRAVE_SEARCH_API_KEY: "", TAVILY_API_KEY: "" },
     spawnFn: harness.spawnFn,
     killProcessTreeFn: harness.killProcessTreeFn,
-    workspacePath: "/tmp/kimi-workspace",
+    workspacePath: path.resolve("/tmp/kimi-workspace"),
     idleWorkerTtlMs: 0,
     idleSweepIntervalMs: 0,
     backgroundContinuationGraceMs: 25,
@@ -6138,7 +6138,7 @@ describe("KimiAcpAdapter", () => {
       expect(harness.spawnCalls[0]?.args).toEqual(["acp"]);
       expect(promptText(harness.children[0].server)).toBe("first");
       expect(syncWorkspaceInstructionsFn).toHaveBeenCalledWith(
-        "/tmp/kimi-workspace",
+        path.resolve("/tmp/kimi-workspace"),
         "Always follow the instance instruction.\n\nUse the Lark delivery contract.",
       );
       expect(harness.children[0].server.requests("session/new")[0]?.params?.mcpServers).toEqual([]);
@@ -6216,7 +6216,7 @@ describe("KimiAcpAdapter", () => {
       expect(promptText(harness.children[0].server, 1)).toContain("Second-turn delivery check");
       expect(promptText(harness.children[0].server, 1)).not.toContain("First-turn delivery check");
       expect(syncWorkspaceInstructionsFn).toHaveBeenLastCalledWith(
-        "/tmp/kimi-workspace",
+        path.resolve("/tmp/kimi-workspace"),
         "Stable Lark contract",
       );
       harness.children[0].server.sendUpdate({
@@ -6316,7 +6316,7 @@ describe("KimiAcpAdapter", () => {
       expect(harness.killedPids).toContain(701);
       expect(syncWorkspaceInstructionsFn).toHaveBeenNthCalledWith(
         2,
-        "/tmp/kimi-workspace",
+        path.resolve("/tmp/kimi-workspace"),
         "Use instruction version two.",
       );
       harness.children[1].server.sendUpdate({
@@ -6945,7 +6945,7 @@ describe("KimiAcpAdapter", () => {
     expect(harness.spawnCalls).toEqual([{
       command: "/opt/kimi",
       args: ["acp"],
-      cwd: "/tmp/kimi-workspace",
+      cwd: path.resolve("/tmp/kimi-workspace"),
     }]);
     expect(child.server.prompts[0]?.params?.prompt).toEqual([{
       type: "text",
@@ -7279,26 +7279,27 @@ describe("KimiAcpAdapter", () => {
   });
 
   it("lists and validates Kimi sessions through a short-lived ACP control connection", async () => {
+    const projectA = path.resolve("/tmp/project-a"), projectB = path.resolve("/tmp/project-b");
     const harness = createHarness((server) => {
       server.listedSessions = [
         {
           sessionId: "session-a",
-          cwd: "/tmp/project-a",
+          cwd: projectA,
           title: "Project A",
           updatedAt: "2026-08-03T00:00:00.000Z",
         },
-        { sessionId: "session-b", cwd: "/tmp/project-b" },
+        { sessionId: "session-b", cwd: projectB },
       ];
     });
     const adapter = new KimiAcpAdapter("kimi", adapterOptions(harness));
-    await expect(adapter.listExternalSessions({ cwd: "/tmp/project-a", limit: 20 })).resolves.toEqual([{
+    await expect(adapter.listExternalSessions({ cwd: projectA, limit: 20 })).resolves.toEqual([{
       sessionId: "session-a",
-      cwd: "/tmp/project-a",
+      cwd: projectA,
       title: "Project A",
       updatedAt: "2026-08-03T00:00:00.000Z",
     }]);
     expect(harness.children[0].server.requests("session/list")[0]?.params).toEqual({
-      cwd: "/tmp/project-a",
+      cwd: projectA,
       cursor: null,
     });
     expect(harness.children[0].server.requests("session/new")).toHaveLength(0);
@@ -7306,15 +7307,15 @@ describe("KimiAcpAdapter", () => {
 
     await expect(adapter.validateExternalSession("session-b")).resolves.toEqual({
       sessionId: "session-b",
-      cwd: "/tmp/project-b",
+      cwd: projectB,
     });
     expect(harness.children[1].server.requests("session/load")[0]?.params).toEqual({
       sessionId: "session-b",
-      cwd: "/tmp/project-b",
+      cwd: projectB,
       mcpServers: [],
     });
     await expect(adapter.validateExternalSession("session-b", {
-      workspaceOverride: "/tmp/project-a",
+      workspaceOverride: projectA,
     })).rejects.toThrow("Kimi session workspace mismatch");
     await expect(adapter.validateExternalSession("missing-session")).rejects.toThrow("Kimi session not found");
     expect(harness.children).toHaveLength(4);
@@ -7400,7 +7401,7 @@ describe("KimiAcpAdapter", () => {
       approvalScopes: { once: "once", session: "always" },
       toolName: "Bash",
       toolInput: { command: "pwd" },
-      cwd: "/tmp/kimi-workspace",
+      cwd: path.resolve("/tmp/kimi-workspace"),
       sessionId: "kimi-session-1",
     });
     expect(server.clientResponses.get(requestId)?.result).toEqual({
@@ -7425,7 +7426,7 @@ describe("KimiAcpAdapter", () => {
         expect(request).toMatchObject({
           engine: "kimi",
           toolName: "AskUserQuestion",
-          cwd: "/tmp/kimi-workspace",
+          cwd: path.resolve("/tmp/kimi-workspace"),
           sessionId: "kimi-session-1",
           toolInput: {
             questions: [

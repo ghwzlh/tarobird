@@ -7,7 +7,7 @@ import { discoverDeepSeekModels, resetDeepSeekModelDiscoveryForTest } from "../s
 import { readModelCatalog } from "../src/runtime/model-catalog.js";
 
 const dirs: string[] = [];
-afterEach(async () => { resetDeepSeekModelDiscoveryForTest(); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
+afterEach(async () => { resetDeepSeekModelDiscoveryForTest(); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))); });
 const catalog = { default: { provider: "alpha", model: "family/model", reasoningEffort: "medium" }, routableProviders: ["alpha", "beta"], failures: [], groups: [
   { id: "alpha", name: "A", models: [{ id: "family/model", name: "Shared", reasoning: { efforts: [{ id: "off", name: "Off" }, { id: "medium", name: "Medium" }], defaultEffort: "medium", secretMapping: "do-not-project" } }] },
   { id: "beta", name: "B", models: [{ id: "family/model", name: "Shared", apiKey: "do-not-project" }] },

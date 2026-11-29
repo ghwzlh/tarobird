@@ -7,7 +7,7 @@ import { modelSettings } from "../src/runtime/model-settings.js";
 import { getEngineEffortValidationError } from "../src/state/instance-config.js";
 
 const directories: string[] = [];
-afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
+afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))); });
 
 it("uses exact DeepSeek model reasoning metadata, including explicit off and no reasoning", () => {
   const choices = [
