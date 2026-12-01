@@ -77,24 +77,56 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
     const lineUp = await sidebar(page).locator(".overview-tile .avatar").evaluateAll(nodes => new Set(nodes.map(node => Math.round(node.getBoundingClientRect().width))).size);
     expect(lineUp).toBe(1);
 
-    // A finished turn moves its tile to 已完成 · 未读 without reopening the view, sliding there.
+    // A finished turn moves its tile to 已完成 · 未读 without reopening the view. Tiles do not fly between places
+    // (owner, 2026-11-29: 「动画飞来飞去」): no tile is animated across the view.
     await page.evaluate(() => { const w = window as unknown as { slides: string[] }; w.slides = []; const animate = Element.prototype.animate; Element.prototype.animate = function (this: Element, ...args: Parameters<Element["animate"]>) { if ((this as HTMLElement).dataset.tile) w.slides.push((this as HTMLElement).getAttribute("aria-label") ?? ""); return animate.apply(this, args); }; });
     await a.store.publishBotMessage("beta", { id: stream.id, conversationId: running.id, blocks: [{ type: "text", text: "盘点完成。" }] });
     await expect(tile(group("macmini", "已完成 · 未读"), "盘点开放事项")).toBeVisible();
-    await expect.poll(() => page.evaluate(() => (window as unknown as { slides: string[] }).slides.some(label => label.startsWith("盘点开放事项，")))).toBe(true);
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => (window as unknown as { slides: string[] }).slides)).toEqual([]);
     await expect(group("macmini", "工作中").getByRole("button", { name: /^盘点开放事项，/ })).toHaveCount(0);
     // Opening a finished chat reads it: the tile returns to 待机中.
     await tile(group("macmini", "已完成 · 未读"), "日程和邮件").click();
     await expect(workspace(page).getByRole("heading", { name: "日程和邮件", exact: true })).toBeVisible();
     await expect(tile(group("macmini", "待机中"), "日程和邮件")).toHaveAttribute("aria-current", "page");
+    // Each group folds with one tap and unfolds with the next; the board shares the same folds.
+    const idleHead = group("macmini", "待机中").getByRole("button", { name: /^待机中/ });
+    await expect(idleHead).toHaveAttribute("aria-expanded", "true");
+    await idleHead.click();
+    await expect(idleHead).toHaveAttribute("aria-expanded", "false");
+    await expect(tile(group("macmini", "待机中"), "周报整理")).toBeHidden();
+    await sidebar(page).getByRole("button", { name: "展开对话全览", exact: true }).click();
+    const boardIdle = page.getByRole("main", { name: "对话全览", exact: true }).getByRole("group", { name: "macmini · 待机中", exact: true });
+    await expect(boardIdle.getByRole("button", { name: /^待机中/ })).toHaveAttribute("aria-expanded", "false");
+    await boardIdle.getByRole("button", { name: /^待机中/ }).click();
+    await expect(boardIdle.getByRole("button", { name: /^周报整理，/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(tile(group("macmini", "待机中"), "周报整理")).toBeVisible();
 
     // B: the board takes the main area; each Host is a card with the same three lanes.
     await sidebar(page).getByRole("button", { name: "展开对话全览", exact: true }).click();
     const board = page.getByRole("main", { name: "对话全览", exact: true });
     await expect(board).toBeVisible();
+    // No title or description above the cards (owner, 2026-11-29); the first Host card starts level with the view switch.
+    await expect(board.locator("h1")).toHaveCount(0);
+    await expect(board).not.toContainText("按主机分组");
+    const tops = await page.evaluate(() => [document.querySelector('.overview-shell [role=group][aria-label="列表排列方式"]')!, document.querySelector(".is-board .overview-host")!].map(node => Math.round(node.getBoundingClientRect().top)));
+    expect(tops[1]).toBe(tops[0]);
     await expect(workspace(page)).toHaveCount(0);
     await expect(page.locator(".overview-summary")).toContainText("studio-b");
     await expect(board.getByRole("group", { name: "macmini · 工作中", exact: true }).getByRole("button", { name: "合同条款核对，等你处理", exact: true })).toBeVisible();
+    // Every group's fold mark lines up on the board, whatever the label's length (owner, 2026-11-29: 「对齐后好看」),
+    // while each heading still fills its lane's first column, so the space right of a short label still folds.
+    const heads = board.locator(".overview-group-head");
+    expect(await board.locator(".overview-fold").evaluateAll(nodes => new Set(nodes.map(node => Math.round(node.getBoundingClientRect().left))).size)).toBe(1);
+    expect(await heads.evaluateAll(nodes => new Set(nodes.map(node => Math.round(node.getBoundingClientRect().width))).size)).toBe(1);
+    const working = board.getByRole("group", { name: "macmini · 工作中", exact: true }).getByRole("button", { name: /^工作中/ });
+    const box = (await working.boundingBox())!;
+    expect(box.width).toBeGreaterThan(120);
+    await working.click({ position: { x: box.width - 6, y: box.height / 2 } });
+    await expect(working).toHaveAttribute("aria-expanded", "false");
+    await working.click({ position: { x: box.width - 6, y: box.height / 2 } });
+    await expect(working).toHaveAttribute("aria-expanded", "true");
     await page.keyboard.press("Escape");
     await expect(board).toHaveCount(0);
     await expect(workspace(page).getByRole("heading", { name: "日程和邮件", exact: true })).toBeVisible();
@@ -117,6 +149,22 @@ test("全览 lists every conversation by Host and state, moves tiles live, and o
       await page.evaluate(value => document.documentElement.style.setProperty("--desktop-sidebar-width", `${value}px`), width);
       expect(await sidebar(page).getByRole("group", { name: "列表排列方式", exact: true }).evaluate(node => [...node.children].every(button => button.scrollWidth <= button.clientWidth + 1) && node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     }
+    // ADHD offers 全览 too: its guarded exit opens 全览, and 按对话 there leaves 全览 (owner, 2026-11-29).
+    const adhdShell = page.locator(".adhd-shell"), boardViews = adhdShell.getByRole("group", { name: "列表排列方式", exact: true });
+    await views.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await expect(boardViews.getByRole("button")).toHaveText(["按 Bot", "按对话", "ADHD", "全览"]);
+    await expect(boardViews.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "false");
+    await boardViews.getByRole("button", { name: "全览", exact: true }).click();
+    await expect(adhdShell).toHaveCount(0);
+    await expect(views.getByRole("button", { name: "全览", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(sidebar(page).locator(".conversation-overview")).toBeVisible();
+    await views.getByRole("button", { name: "打开 ADHD 模式", exact: true }).click();
+    await boardViews.getByRole("button", { name: "按对话", exact: true }).click();
+    await expect(adhdShell).toHaveCount(0);
+    await expect(views.getByRole("button", { name: "按对话", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(sidebar(page).locator(".conversation-overview")).toHaveCount(0);
+    await views.getByRole("button", { name: "全览", exact: true }).click();
+    await expect(sidebar(page).locator(".conversation-overview")).toBeVisible();
     // Another view leaves 全览 and brings the filters back.
     await sidebar(page).getByRole("group", { name: "列表排列方式", exact: true }).getByRole("button", { name: "按对话", exact: true }).click();
     await expect(sidebar(page).getByRole("group", { name: "筛选会话", exact: true })).toBeVisible();

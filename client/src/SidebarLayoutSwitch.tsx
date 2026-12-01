@@ -5,7 +5,7 @@ import type { SidebarLayout } from "./storage.js";
 import type { InboxFilter } from "./conversation-unread.js";
 import "./sidebar-layout.css";
 
-/** 全览 for the Host shell's sidebar (not offered inside ADHD). */
+/** 全览 for the Host shell's sidebar; ADHD offers it too and leaves the board through its guarded exit. */
 export const SidebarOverviewContext = createContext<{ active: boolean; open: () => void; close: () => void } | undefined>(undefined);
 
 export function SidebarLayoutSwitch({ value, change, adhd }: { value: SidebarLayout; change: (value: SidebarLayout) => void; adhd?: { active?: boolean; disabled?: boolean; reason?: string; open: () => void } }) {
@@ -16,7 +16,7 @@ export function SidebarLayoutSwitch({ value, change, adhd }: { value: SidebarLay
     <button type="button" disabled={!!adhd?.active && adhd.disabled} title={adhd?.active ? adhd.reason : undefined} aria-pressed={!adhd?.active && !overview?.active && value !== "conversations"} onClick={() => choose("bots")}><Bot size={14} aria-hidden="true"/>{t("按 Bot")}</button>
     <button type="button" disabled={!!adhd?.active && adhd.disabled} title={adhd?.active ? adhd.reason : undefined} aria-pressed={!adhd?.active && !overview?.active && value === "conversations"} onClick={() => choose("conversations")}><MessagesSquare size={14} aria-hidden="true"/>{t("按对话")}</button>
     {adhd && <button type="button" aria-label={t("打开 ADHD 模式")} aria-pressed={!!adhd.active} disabled={!adhd.active && adhd.disabled} title={adhd.reason} onClick={adhd.open}><PanelsTopLeft size={14} aria-hidden="true"/>ADHD</button>}
-    {overview && <button type="button" aria-pressed={overview.active} title={t("对话全览")} onClick={overview.open}><LayoutGrid size={14} aria-hidden="true"/>{t("全览")}</button>}
+    {overview && <button type="button" aria-pressed={overview.active} disabled={!!adhd?.active && adhd.disabled} title={adhd?.active && adhd.disabled ? adhd.reason : t("对话全览")} onClick={overview.open}><LayoutGrid size={14} aria-hidden="true"/>{t("全览")}</button>}
   </div>;
 }
 

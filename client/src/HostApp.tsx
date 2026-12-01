@@ -424,8 +424,11 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     setCommands((old) => ({ ...old, [id]: { ...value, serial: ++sequence.current } }));
   };
   const conversationsArchived = (id: string, ids: string[]) => setCommands(old => ({ ...old, [id]: { kind: "archive-selection", conversationIds: ids, serial: ++sequence.current } }));
-  const exitBoard = (layout?: SidebarLayout, pane?: AdhdPaneRef) => {
-    if (layout) setPreferences(old => ({ ...old, sidebarLayout: layout }));
+  const exitBoard = (layout?: SidebarLayout, pane?: AdhdPaneRef, overview?: boolean) => {
+    // ADHD's own view switch also offers 全览 (owner, 2026-11-29). Picking 按 Bot / 按对话 there leaves 全览 too,
+    // so a board entered from 全览 does not return to it.
+    if (overview) setPreferences(old => old.sidebarOverview ? old : { ...old, sidebarOverview: true });
+    else if (layout) setPreferences(old => ({ ...old, sidebarLayout: layout, sidebarOverview: false }));
     // Revalidate after any delayed save: a removed/re-paired host must not
     // inherit a pane's target, even when its conversation IDs happen to match.
     const host = pane && entriesRef.current.find(entry => entry.host.id === pane.hostId && entry.host.registrationId === pane.registrationId);
@@ -874,7 +877,7 @@ function HostAppSession({ Workspace, Pairing }: HostAppProps) {
     {!!error && <div className="host-error" role="alert">{error}<button onClick={() => setError("")}>{t("关闭")}</button></div>}
     {adhd && !pairingVisible && <Suspense fallback={<div className="loading-screen">{t("正在读取面板…")}</div>}><AdhdBoard navigationRejected={serial => setWorkbenchFileRequest(old => old?.serial === serial ? undefined : old)} busNavigation={busNavigation} compact={!adhdBoard} agentBus={desktopBoard} activeHostId={activeId} navigation={boardNavigation} registry={registry} preferences={preferences} updatePreferences={setPreferences} Workspace={Workspace} sidebarControls={controls} tools={{ manageHosts: openNetwork, manageConnections: openConnections, addHost: () => { setAdhd(false); setPairing(true); }, createBot: hostId => { setAdhd(false); command(hostId, { kind: "bot" }); } }} renderConversations={options => navigation(activeId, { ...(directories[activeId] ?? { conversations: [], bots: [], pins: [], activity: {} }), selected: selected[activeId] ?? "" }, options)}
       hosts={allHosts.map(entry => ({ ...entry, directory: directories[entry.host.id]?.registration === entry.host.registrationId ? directories[entry.host.id] : undefined, blocked: networkHostBlocked(entry, localHostKey), local: isDesktop() && entry.host.publicKey === localHostKey }))}
-      exit={exitBoard} open={(hostId, conversationId) => { setAdhd(false); command(hostId, { kind: "select", conversationId }); }}/></Suspense>}
+      exit={exitBoard} overview={overviewWide} open={(hostId, conversationId) => { setAdhd(false); command(hostId, { kind: "select", conversationId }); }}/></Suspense>}
     {overviewBoardOpen && (() => {
       const entries = hostsInScope(activeId, filter);
       const boardHosts = overviewHosts(entries, id => {

@@ -683,6 +683,20 @@
 .workspace-memory-pct.is-low { color: var(--orange); }
 .workspace-memory-pct.is-empty { color: var(--red); }
 
+/* Label | bar | number | details button: both rows use these columns (display: contents keeps iOS 15 working). */
+.workspace-meters {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto 24px;
+  align-items: center;
+  column-gap: 7px;
+  row-gap: 2px;
+  padding-top: 2px;
+  font-size: 11px;
+}
+.workspace-meters > .workspace-memory-row { display: contents; }
+.workspace-meters .workspace-memory-label { grid-column: 1; }
+.workspace-meters .workspace-quota-age { grid-column: 1 / -1; }
+
 .workspace-chip {
   display: inline-flex;
   align-items: center;

@@ -1,5 +1,27 @@
 # README artwork and product screenshots
 
+## 1.7.0 refresh and Japanese homepage (2026-11-29)
+
+The English, Chinese and new Japanese homepages share one media set per
+language (`-en`, `-zh`, `-ja`). Every image and recording they reference was
+captured again from the 1.7.0 build with disposable Hubs, the same seven demo
+Bots and portraits, and fictional data. The capture and render scripts take
+`zh`, `en` and `ja`; Japanese labels come from the App's own catalog.
+
+- Canvas was removed from the product, so the Workbench overview no longer has
+  a canvas chapter: `demo-*.gif` has seven chapters. Older canvas files are
+  left in place but are no longer referenced.
+- New homepage sections and their media: Agents working together
+  (`agent-network-*`, `agent-local-demo-*`, `agent-cross-host-demo-*`),
+  Overview (`overview-*`, `overview-demo-*`), the conversation workspace
+  (`workspace-rail-*`) and the remote screen upgrades (`screen-upgrade-*`).
+  They show the real UI with demonstration data; Bot replies are published
+  through the isolated Host store and no model runs.
+- `bot-team-*` is no longer used by the homepages; its earlier files are kept
+  unchanged.
+- Each file is visually reviewed and checked with OCR before upload and listed
+  in `.privacy-reviewed-media.json`.
+
 ## Quick start connection diagrams (2026-11-04)
 
 Both homepages use compact Mermaid flowcharts in the existing Quick start

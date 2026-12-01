@@ -671,8 +671,10 @@ test("verified same-account Bots merge on a real Hub, preserve timeout/cooldown 
     await expect(merged.locator(".quota-bot-chip")).toHaveText(["Coding Bot", "Review Bot"]);
     await expect(merged.locator(".quota-separate-note")).toHaveCount(0);
     const overview = panel.getByRole("region", { name: "全部 Bot 的额度" });
-    await expect(overview.getByRole("button", { name: /^Codex（Coding Bot）：/ })).toHaveCount(1);
-    await expect(overview.getByRole("button", { name: /^Codex（Review Bot）：/ })).toHaveCount(1);
+    // One row per model: both Codex Bots share it, showing the least left (Coding Bot, 62%).
+    await expect(overview.getByRole("button", { name: /^Codex（Coding Bot、Review Bot）：.*剩余 62%$/ })).toHaveCount(1);
+    // Fable has its own quota, so its Bot keeps a row of its own.
+    await expect(overview.getByRole("button", { name: /^Claude Code · Fable（Writing Bot）：/ })).toHaveCount(1);
     // Selects fresher peer (Review Bot: 20% used -> 80% remaining)
     await expect(merged).toContainText("剩余 80%");
 
@@ -754,46 +756,58 @@ test("overview: every Bot on one table, least left first, numbers only, unreadab
     for (const text of lefts) expect(text).toMatch(/^\d+%$/);
     const values = lefts.map(text => Number.parseInt(text, 10));
     expect([...values].sort((a, b) => a - b)).toEqual(values);
-    await expect(overview.getByRole("button", { name: /^Codex（Coding Bot）：.*剩余 62%$/ })).toBeVisible();
+    await expect(overview.getByRole("button", { name: /^Codex（Coding Bot、Review Bot）：.*剩余 0%$/ })).toBeVisible();
     // Bots without a percent reading are named together, not given empty rows.
     await expect(overview.locator(".quota-overview-row.is-other")).toContainText("Research Bot");
-    // A row jumps to that account's details; the detail shows the number, not a sentence, and no "已用".
+    // The row opens the account card of the Bot whose reading it shows: Review Bot (0%), not Coding Bot, which sorts first.
+    await page.evaluate(() => { const w = window as unknown as { jumps: string[] }; w.jumps = []; const scroll = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (this: Element, ...args: Parameters<Element["scrollIntoView"]>) { w.jumps.push(this.getAttribute("aria-label") ?? ""); return scroll.apply(this, args); }; });
+    await overview.getByRole("button", { name: /^Codex（Coding Bot、Review Bot）：/ }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { jumps: string[] }).jumps)).toEqual(["Review Bot · Codex"]);
+    await expect(panel.getByRole("region", { name: "Review Bot · Codex", exact: true })).toBeInViewport();
+    // The detail shows the number, not a sentence, and no "已用".
     const coder = panel.getByRole("region", { name: "Coding Bot · Codex", exact: true });
-    await overview.getByRole("button", { name: /^Codex（Coding Bot）：/ }).click();
-    await expect(coder).toBeInViewport();
     await expect(coder.locator(".quota-window-primary [aria-hidden=true]").first()).toHaveText("62%");
     await expect(coder).not.toContainText("已用");
     await page.screenshot({ path: info.outputPath("quota-overview.png") });
   } finally { await f.close(); }
 });
 
-test("overview groups Bots by model: one row per reading, rows of one model side by side", async ({ page }) => {
-  const f = await fixture(page, false, false, [["ops", "Ops Bot", "codex"], ["night", "Night Bot", "codex"], ["late", "Late Bot", "codex"]]);
+test("overview keeps one row per model: every Bot of an engine shares it and shows the least left, Fable apart", async ({ page }) => {
+  const f = await fixture(page, false, false, [["ops", "Ops Bot", "codex"], ["night", "Night Bot", "codex"], ["opus", "Opus Bot", "claude"]]);
   try {
-    // Visit the middle reset first. Endpoints three minutes apart must never share a row,
-    // while fractional readings that display alike share the earliest matching window.
+    // Readings taken at different times and on different accounts still share their model's row.
     const start = Date.now() + 3_600_000;
-    for (const [id, offset, used] of [["coder", 90_000, 37.6], ["ops", 0, 37.8], ["late", 180_000, 37.7]] as const) {
+    for (const [id, offset, used] of [["coder", 90_000, 37.6], ["ops", 0, 20], ["night", 7_200_000, 50]] as const) {
       const snapshot = structuredClone(f.records.coder!.snapshot);
       snapshot.pools[0]!.windows[0]!.resetsAt = new Date(start + offset).toISOString();
       snapshot.pools[0]!.windows[0]!.usedPercent = used;
       f.records[id]!.snapshot = snapshot;
     }
-    const other = structuredClone(f.records.coder!.snapshot); other.pools[0]!.windows[0]!.usedPercent = 50; f.records.night!.snapshot = other;
+    // Claude's shared pool and Fable's own pool, as the Host passes them on. Fable's pool still names its model when
+    // the running process did not state one (claudeQuotaForModel leaves the choice to the Bot's configured model).
+    const base = f.records.coder!.snapshot.pools[0]!;
+    const pool = (id: string, label: string, used: number, models?: string[]) => ({ ...structuredClone(base), id, label, ...(models ? { models, sharing: "model" as const } : {}),
+      windows: [{ ...structuredClone(base.windows[0]!), usedPercent: used }] });
+    const claude = (...pools: ReturnType<typeof pool>[]): QuotaSnapshot => ({ ...structuredClone(f.records.coder!.snapshot), pools });
+    // Writing Bot ran Fable: its row reads its Fable pool (70% left), not the tighter shared window (10% left).
+    f.records.writer!.snapshot = claude(pool("claude", "Claude", 90), pool("claude-fable", "Fable", 30));
+    // Opus Bot carries an unattributed Fable pool (5% left): it does not count for Opus, and does not make it a Fable row.
+    f.records.opus!.snapshot = claude(pool("claude", "Claude", 70), pool("claude-fable", "Fable", 95, ["Fable"]));
     await f.open();
     const overview = page.locator(".engine-quota:visible").getByRole("region", { name: "全部 Bot 的额度", exact: true });
     const rows = overview.locator("button.quota-overview-row");
     await expect(overview.locator(".quota-overview-cols span").first()).toHaveText("模型");
-    await expect(overview.getByRole("button", { name: /^Codex（Coding Bot、Ops Bot）：.*剩余 62%$/ })).toBeVisible();
-    await expect(overview.getByRole("button", { name: /^Codex（Night Bot）：.*剩余 50%$/ })).toBeVisible();
-    await expect(overview.getByRole("button", { name: /^Codex（Review Bot）：.*剩余 0%$/ })).toBeVisible();
-    await expect(overview.getByRole("button", { name: /^Codex（Late Bot）：.*剩余 62%$/ })).toBeVisible();
-    await expect(rows).toHaveCount(4);
+    // Review Bot is over its limit, so the Codex row says 0%.
+    await expect(overview.getByRole("button", { name: /^Codex（Coding Bot、Night Bot、Ops Bot、Review Bot）：.*剩余 0%$/ })).toBeVisible();
+    await expect(overview.getByRole("button", { name: /^Claude Code（Opus Bot）：.*剩余 30%$/ })).toBeVisible();
+    await expect(overview.getByRole("button", { name: /^Claude Code · Fable（Writing Bot）：Fable · .*剩余 70%$/ })).toBeVisible();
+    await expect(rows).toHaveCount(3);
     // The model is the row title; its Bots are listed under it.
-    const shared = rows.filter({ hasText: "Ops Bot" });
-    await expect(shared.locator(".quota-overview-bot strong")).toHaveText("Codex");
-    await expect(shared.locator(".quota-overview-bot small")).toHaveText("Coding Bot、Ops Bot");
-    expect(await rows.locator(".quota-overview-pct").allInnerTexts()).toEqual(["0%", "50%", "62%", "62%"]);
+    const codex = rows.filter({ hasText: "Ops Bot" });
+    await expect(codex.locator(".quota-overview-bot strong")).toHaveText("Codex");
+    await expect(codex.locator(".quota-overview-bot small")).toHaveText("Coding Bot、Night Bot、Ops Bot、Review Bot");
+    expect(await rows.locator(".quota-overview-pct").allInnerTexts()).toEqual(["0%", "30%", "70%"]);
   } finally { await f.close(); }
 });
 
@@ -828,9 +842,12 @@ test("quota overview does not request a refresh during the Bot's cooldown", asyn
 test("quota overview marks the last reading after a refresh failure", async ({ page }) => {
   const f = await fixture(page);
   try {
+    const reviewer = f.records.reviewer!.snapshot.pools[0]!.windows[0]!;
+    if (reviewer.metric === "percent") reviewer.usedPercent = 10;
     await f.open();
     const coder = page.getByRole("region", { name: "Coding Bot · Codex", exact: true });
     await expect(coder).toContainText("剩余 62%");
+    // The Codex row shows Coding Bot's reading, the least left of its Bots.
     const row = page.locator(".quota-overview-row").filter({ hasText: "Coding Bot" });
     await page.route("**/api/engine-quotas/coder?*", route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
     await coder.getByRole("button", { name: "刷新", exact: true }).click();

@@ -7,7 +7,13 @@
 .overview-host-head strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;font-weight:650}
 .overview-host-head span{flex:none;color:var(--muted);font-size:12px}
 .overview-expand{margin-left:auto;width:26px;height:26px;padding:0;color:var(--muted)}
-.overview-group-head{display:flex;align-items:center;gap:6px;margin:10px 4px 4px;color:var(--muted);font-size:12px;white-space:nowrap}
+.overview-group-head{display:flex;align-items:center;gap:6px;margin:10px 0 4px;padding:2px 4px;border:0;border-radius:6px;background:transparent;color:var(--muted);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
+.overview-group-head:hover{background:var(--canvas-hover)}
+.overview-group-head:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.overview-grid[hidden]{display:none}
+.overview-fold{flex:none;transition:transform .15s ease}
+.overview-group-head[aria-expanded=false] .overview-fold{transform:rotate(-90deg)}
+@media (prefers-reduced-motion:reduce){.overview-fold{transition:none}}
 .overview-group-head b{color:var(--text);font-weight:600}
 .overview-group-head i{width:6px;height:6px;border-radius:50%;background:var(--muted)}
 .overview-group-head i[data-group=working]{background:#3478f6}
@@ -31,16 +37,16 @@
 .overview-summary strong{display:block;color:var(--text);font-size:13px}
 /* B: the main area. */
 .overview-shell{display:flex;height:100dvh;min-width:0;overflow:hidden;background:var(--bg)}
-.conversation-overview.is-board{flex:1;min-width:0;overflow:auto;padding:22px 28px 32px}
-.overview-board-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:6px}
-.overview-board-head h1{margin:0 0 4px;font-size:18px}
-.overview-board-head p{margin:0;color:var(--muted);font-size:12.5px}
+.conversation-overview.is-board{flex:1;min-width:0;overflow:auto;padding:19px 28px 32px}
+.overview-board-head{display:flex;align-items:center;justify-content:flex-end;gap:16px;margin-bottom:6px}
 .overview-collapse{flex:none;display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border:1px solid var(--border);border-radius:999px;background:var(--bg);color:var(--text);font:inherit;font-size:12.5px;cursor:pointer}
 .overview-collapse:hover{background:var(--canvas-hover)}
 .is-board .overview-host{margin-top:14px;padding:4px 16px 14px;border:1px solid var(--border);border-radius:14px}
 .is-board .overview-host-head{padding-bottom:8px;border-bottom:1px solid var(--border)}
 .is-board .overview-group{display:grid;grid-template-columns:132px minmax(0,1fr);align-items:start;padding-top:8px}
 .is-board .overview-group+.overview-group{margin-top:8px;border-top:1px solid var(--border)}
-.is-board .overview-group-head{margin:8px 0 0}
+/* The heading fills its lane's first column (all of it folds) and starts its content at the left, so every fold mark
+   lines up whatever the label's length (owner, 2026-11-29). The global button rule centres content. */
+.is-board .overview-group-head{justify-content:flex-start;margin:8px 0 0}
 .overview-grid.is-lane{grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:10px 4px}
 .is-board .overview-name{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;max-width:86px;min-height:2.6em;text-align:center}

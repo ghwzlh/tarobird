@@ -1171,7 +1171,10 @@ export function ConversationWorkspace({
                     <span className="workspace-chip">{t("话题 · {0}", group.title)}</span>
                   )}
                 </div>
-                {directBot && contextUsage && (
+                {/* 上下文 and 额度 share one set of columns, so both bars start and end in the same place
+                    whatever their labels and numbers say (owner, 2026-11-29). */}
+                {directBot && (contextUsage || quotaUsage) && <div className="workspace-meters">
+                {contextUsage && (
                   <div className="workspace-memory-row" title={t("上下文已用 {0}%，还剩 {1}%", 100 - contextUsage.left, contextUsage.left)}>
                     <span className="workspace-memory-label">{t("上下文")}</span>
                     <span className="workspace-memory-bar" role="meter" aria-label={t("上下文窗口")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={contextUsage.left}>
@@ -1182,7 +1185,7 @@ export function ConversationWorkspace({
                     </span>
                   </div>
                 )}
-                {directBot && quotaUsage && (
+                {quotaUsage && (
                   <div
                     className={`workspace-memory-row workspace-quota-row${quotaUsage.stale ? " is-stale" : ""}`}
                     title={quotaUsage.windows.map(window => {
@@ -1206,6 +1209,7 @@ export function ConversationWorkspace({
                     {quotaUsage.stale && <small className="workspace-quota-age">{t("旧读数 · {0}", quotaAge)}</small>}
                   </div>
                 )}
+                </div>}
                 {directBot && quotaUsage && <div id={quotaDetailsId} className="workspace-quota-details" hidden={!quotaDetailsOpen}>
                   {quotaDetailsOpen && <UsageDetails quota={quotaUsage} serverTimeOffset={connState.serverTimeOffset}/>}
                 </div>}

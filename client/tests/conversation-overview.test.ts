@@ -44,3 +44,19 @@ it("orders each group by when it entered that state and hides what the sidebar h
   // Disconnected Bots' chats appear only where the sidebar shows them; archived chats never do.
   expect(ids(true).working).toEqual(["stopped", "running", "asking", "early-run"]);
 });
+
+it("keeps each tile's place while it stays in a group and puts a newcomer first", async () => {
+  const { stableOverviewOrder } = await import("../src/conversation-overview-groups.js");
+  const row = (key: string, state: "working" | "done" | "idle", at: number) => ({ key, agent: { state, at }, sortAt: at, conversation: { id: key } }) as never;
+  const places = new Map();
+  const ids = (groups: Record<string, { key: string }[]>) => Object.fromEntries(Object.entries(groups).map(([group, rows]) => [group, rows.map(item => item.key)]));
+  // First sight: the state's own times.
+  expect(ids(stableOverviewOrder({ working: [row("a", "working", 100), row("b", "working", 200)], done: [], idle: [row("c", "idle", 50)] }, places, 1_000)))
+    .toEqual({ working: ["b", "a"], done: [], idle: ["c"] });
+  // A Bot in 工作中 keeps replying: its newer time does not move it ahead.
+  expect(ids(stableOverviewOrder({ working: [row("a", "working", 900), row("b", "working", 200)], done: [], idle: [row("c", "idle", 50)] }, places, 2_000)))
+    .toEqual({ working: ["b", "a"], done: [], idle: ["c"] });
+  // A conversation that starts working comes in first; one that finishes leaves.
+  expect(ids(stableOverviewOrder({ working: [row("a", "working", 900), row("c", "working", 60)], done: [row("b", "done", 300)], idle: [] }, places, 3_000)))
+    .toEqual({ working: ["c", "a"], done: ["b"], idle: [] });
+});

@@ -532,6 +532,9 @@ test("workspace env card: quota row beside the context row, plain latency, and a
     await expect(quotaRow).toContainText("额度");
     await expect(quotaRow).toContainText("剩 80%");
     await expect(quotaRow.getByRole("meter", { name: "额度" })).toHaveAttribute("aria-valuenow", "80");
+    // Both bars start and end in the same place, whatever their labels and numbers say (owner, 2026-11-29).
+    const bars = await card.locator(".workspace-memory-bar").evaluateAll(nodes => nodes.map(node => { const box = node.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.right)]; }));
+    expect(bars).toHaveLength(2); expect(bars[1]).toEqual(bars[0]);
     // Every window and its reset are in the tooltip; the row shows the tightest one.
     const title = await quotaRow.getAttribute("title");
     expect(title?.split("\n")).toHaveLength(2);
