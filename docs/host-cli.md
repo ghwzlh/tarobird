@@ -410,6 +410,17 @@ tarobird chat send CONVERSATION_ID --text /stop --request-id STOP_ID
 或用 `--model default` 跟随引擎默认，后续轮次生效。
 完整边界与回归证据见 [Cursor 接入说明](client/cursor-engine.md)。
 
+Cursor 运行中发送的普通消息进入同一个持久队列；用
+`queue list|edit|move|pause|resume|cancel CONVERSATION --bot BOT` 管理。
+当前 ACP 不支持原生 steer；第二个 prompt 会取消前一个，Host 不这样注入输入。
+`tasks list CONVERSATION --bot BOT` 查看原生子代理，用返回的 opaque ID 执行
+`tasks stop CONVERSATION --bot BOT --task ID`；仅显式声明独立取消能力的子任务可停止。
+当前 Agent 版本仅观察子代理并支持 `/stop` 整轮级联停止。
+`/usage` 与 `/status` 只累计原生报告的计费数据，未报告费用和账号额度为未知，
+上下文占用不计入收费 token。原生 App 工具也由无桌面 Host 派发；文件交付可独立
+使用，工作台操作需要在线 App。公告子代理后，该轮 App 工具被撤销，需在下一轮
+前台任务交付文件，避免共享 MCP 连接造成接收者归属不明。
+
 已有 Bot 的模型可用 `bots model BOT_ID` 读取，返回当前模型、思考强度、
 主机模型目录和 `revision`。修改时带上读到的 `--revision`；其他设备或
 `/model`、`/effort` 已修改配置时会拒绝旧版本，重新读取后再提交。

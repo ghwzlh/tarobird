@@ -1543,8 +1543,8 @@ async function renderCoreStatusMessage(
 function renderCoreEngineUsageNote(engine: InstanceConfig["engine"], locale: Locale, budgetConfigured: boolean): string {
   if (engine === "cursor") {
     return isChineseLocale(locale)
-      ? "注意：Cursor ACP 尚未接入结构化 token、费用和额度读数，主机预算无法追踪或限制 Cursor 任务。"
-      : "Note: Cursor ACP token, cost and quota telemetry is unavailable; host budgets cannot track or limit Cursor tasks.";
+      ? "注意：Cursor 仅累计原生 ACP 实际返回的用量；上下文占用不等于计费 token。未返回的 token、美元费用和账号额度为未知，预算无法覆盖缺失费用，也不是原生单轮费用上限。"
+      : "Note: Cursor usage includes only native ACP readings; context pressure is not billed tokens. Missing tokens, USD cost and account quota remain unknown. Host budgets cannot cover unreported costs and are not a native per-turn cap.";
   }
   if (engine === "pi") {
     return hostT(locale, "Pi 会记录提供商返回的用量和费用，费用可能为估算值；主机预算检查不等于原生单轮费用上限。");

@@ -7,10 +7,13 @@ import { resolveApprovalModeForEngine } from "../state/approval-mode.js";
 import { renderPrivateTurnInstructions } from "./turn-instructions.js";
 import { requireCursorLogin } from "../runtime/cursor-command.js";
 import { isLogicalSessionId } from "../runtime/logical-session.js";
-import type { CodexAdapter, CodexUserMessageInput, EngineApprovalDecision, EngineStreamEvent, ExternalSessionInfo } from "./adapter.js";
+import { failedTurnUsage, withFailedTurnUsage, type AdapterUsage, type CodexAdapter, type CodexUserMessageInput, type EngineApprovalDecision, type EngineStreamEvent, type ExternalSessionInfo, type EngineContextUsage, type EngineTaskSnapshot, type EngineTaskControlResult, type ScopedEngineEvent } from "./adapter.js";
+import { CursorTasks } from "./cursor-tasks.js";
+import { CursorUsage } from "./cursor-usage.js";
+import { CursorAppTools } from "./cursor-app-tools.js";
 
 type Turn = { input: CodexUserMessageInput; controller: AbortController; text: string; events: Promise<void> };
-type Worker = { client: CursorAcpClient; sessionId: string; cwd: string; mode: string; turn?: Turn; loading: boolean };
+type Worker = { client: CursorAcpClient; sessionId: string; cwd: string; mode: string; turn?: Turn; loading: boolean; tasks?: CursorTasks; usage: CursorUsage; app?: CursorAppTools };
 type Options = { command: string; workspacePath: string; configPath?: string; childEnv?: NodeJS.ProcessEnv; spawn?: CursorSpawn; cancelTimeoutMs?: number; requestTimeoutMs?: number };
 
 function abortError(): Error { return new DOMException("Cursor task stopped", "AbortError"); }
@@ -41,6 +44,8 @@ export class CursorAcpAdapter implements CodexAdapter {
   private workers = new Map<string, Worker>();
   private connections = new Set<CursorAcpClient>();
   private opening = new Set<string>();
+  private taskHistory = new Map<string, EngineTaskSnapshot>();
+  private contexts = new Map<string, { cwd: string; value: EngineContextUsage }>();
   private lifetime = new AbortController();
   private disposed = false;
   constructor(private readonly options: Options) {}
@@ -62,7 +67,9 @@ export class CursorAcpAdapter implements CodexAdapter {
     const release = async () => { signal.removeEventListener("abort", abort); await client.close(); this.connections.delete(client); };
     try {
       if (signal.aborted) abort();
-      const init = await client.request("initialize", { protocolVersion: 1, clientInfo: { name: "tarobird", version: "1" }, clientCapabilities: {} });
+      // The installed Agent's older ACP schema strips top-level subagents; its
+      // documented extension marker in _meta survives that parser. Send both.
+      const init = await client.request("initialize", { protocolVersion: 1, clientInfo: { name: "tarobird", version: "1" }, clientCapabilities: { subagents: {}, _meta: { subagents: true } } });
       if (init.protocolVersion !== 1) throw new Error("Unsupported Cursor ACP protocol version");
       await client.request("authenticate", { methodId: "cursor_login" });
       return { client, init, release, detachAbort: () => signal.removeEventListener("abort", abort) };
@@ -117,27 +124,42 @@ export class CursorAcpAdapter implements CodexAdapter {
     await mkdir(cwd, { recursive: true });
     const env = { ...(this.options.childEnv ?? process.env), ...input.extraEnv };
     const { client, init, detachAbort } = await this.connect(cwd, env, input.abortSignal!, model);
-    const worker: Worker = { client, sessionId, cwd, loading: true, mode: "normal" };
+    const fresh = /^tarobird-cursor-new:[0-9a-f-]{36}$/.test(sessionId) || isLogicalSessionId(sessionId);
+    const worker: Worker = { client, sessionId, cwd, loading: true, mode: "normal", usage: new CursorUsage(fresh) };
     const current = worker;
     client.onRequest = (method, params) => this.handleRequest(current, method, params);
     client.onNotification = (method, params) => {
-      if (method === "session/update" && params.sessionId === current.sessionId && !current.loading) this.update(current, params.update);
+      if (method === "session/update") {
+        if (params.sessionId === current.sessionId && params.update?.sessionUpdate === "usage_update") current.usage.update(params.update, current.loading);
+        if (!current.loading && current.tasks?.owns(params.sessionId)) this.update(current, params.update, params.sessionId);
+      }
     };
     const abort = () => { void client.close(); };
     input.abortSignal?.addEventListener("abort", abort, { once: true });
     if (input.abortSignal?.aborted) abort();
     try {
-      const fresh = /^tarobird-cursor-new:[0-9a-f-]{36}$/.test(sessionId) || isLogicalSessionId(sessionId);
       if (!fresh && !init.agentCapabilities?.loadSession) throw new Error("Cursor CLI does not support restoring this session; update Cursor Agent");
-      const loaded = await client.request(fresh ? "session/new" : "session/load", { cwd, mcpServers: [], ...(!fresh ? { sessionId } : {}) });
+      let tools = input.appPlatformTools;
+      if (!fresh && tools?.forSession) tools = await tools.forSession(sessionId) ?? tools;
+      const mcpServers: AcpRecord[] = [];
+      if (tools && init.agentCapabilities?.mcpCapabilities?.http === true) {
+        current.app = new CursorAppTools(tools, input.abortSignal!);
+        mcpServers.push(await current.app.start());
+      }
+      const loaded = await client.request(fresh ? "session/new" : "session/load", { cwd, mcpServers, ...(!fresh ? { sessionId } : {}) });
       if (fresh && (typeof loaded.sessionId !== "string" || !loaded.sessionId)) throw new Error("Cursor returned no native session ID");
       current.sessionId = fresh ? loaded.sessionId : sessionId;
+      current.tasks = new CursorTasks(current.sessionId, event => this.emit(current, event), !!init.agentCapabilities?.sessionCapabilities?.subagents);
+      if (current.app) {
+        current.app.bind(current.sessionId);
+      }
       current.loading = false;
       this.workers.set(sessionId, current);
       this.workers.set(current.sessionId, current);
       await input.onEngineEvent?.({ type: "session", sessionId: current.sessionId });
       return current;
     } catch (error) {
+      await current.app?.close();
       await client.close(); this.connections.delete(client);
       for (const [key, value] of this.workers) if (value === current) this.workers.delete(key);
       throw error;
@@ -177,14 +199,26 @@ export class CursorAcpAdapter implements CodexAdapter {
     let finish!: () => void;
     const settled = new Promise<void>(resolve => { finish = resolve; });
     let finished = false;
+    let usage: AdapterUsage | undefined;
     const onAbort = () => { void stop(); };
     turn.controller.signal.addEventListener("abort", onAbort, { once: true });
     if (turn.controller.signal.aborted) onAbort();
     try {
       worker.mode = resolveApprovalModeForEngine("cursor", config.approvalMode);
       if (turn.controller.signal.aborted) throw abortError();
+      if (worker.app) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([worker.app.ready, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Cursor did not discover native App tools; no task was submitted")), 10_000); })]);
+        } finally { clearTimeout(timer); }
+        if (input.abortSignal?.aborted) throw abortError();
+        if (!worker.app.available) throw new Error("Cursor native App tools closed before task submission");
+        await worker.app.tools.register(worker.sessionId);
+      }
       const prompt: AcpRecord[] = [];
-      const instructions = [input.instructions, input.turnInstructions].filter(Boolean).join("\n\n");
+      const instructions = worker.app
+        ? [worker.app.tools.instructions, worker.app.tools.executionInstructions, worker.app.tools.turnInstructions, `Native App tools are provided by MCP server ${worker.app.name}. Use them only in this foreground turn. Creating any subagent revokes App tools for this entire turn because Cursor shares its MCP connection with children; App delivery must then wait for a new foreground turn. Subagents return artifacts to their parent.`].filter(Boolean).join("\n\n")
+        : [input.instructions, input.turnInstructions].filter(Boolean).join("\n\n");
       if (instructions) prompt.push({ type: "text", text: renderPrivateTurnInstructions(instructions) });
       prompt.push({ type: "text", text: input.text });
       for (const file of input.files) {
@@ -198,54 +232,68 @@ export class CursorAcpAdapter implements CodexAdapter {
       }
       if (turn.controller.signal.aborted) throw abortError();
       const response = await worker.client.request("session/prompt", { sessionId: worker.sessionId, prompt }, input.disableRuntimeTimeout ? 0 : this.options.requestTimeoutMs ?? 60 * 60_000);
+      usage = worker.usage.result(response);
       finished = true; finish();
       await turn.events;
-      if (turn.controller.signal.aborted || response.stopReason === "cancelled") throw abortError();
-      if (response.stopReason !== "end_turn") throw new Error(`Cursor task did not complete (${response.stopReason ?? "unknown"})`);
+      if (turn.controller.signal.aborted || response.stopReason === "cancelled") throw withFailedTurnUsage(abortError(), usage);
+      if (response.stopReason !== "end_turn") throw withFailedTurnUsage(new Error(`Cursor task did not complete (${response.stopReason ?? "unknown"})`), usage);
       await input.onEngineEvent?.({ type: "result", text: turn.text, sessionId: worker.sessionId });
-      return { text: turn.text, sessionId: worker.sessionId };
+      return { text: turn.text, sessionId: worker.sessionId, ...(usage ? { usage } : {}) };
     } catch (error) {
       // Unknown request outcomes and pipe failures are never replayed. A new
       // turn may load the same durable session only after the old worker exits.
       if (!finished) await worker.client.close();
-      if (turn.controller.signal.aborted) throw abortError();
-      throw error;
+      if (turn.controller.signal.aborted) throw withFailedTurnUsage(abortError(), usage ?? failedTurnUsage(error));
+      throw withFailedTurnUsage(error, usage);
     } finally {
       finished = true; finish();
       turn.controller.signal.removeEventListener("abort", onAbort);
       turn.controller.abort();
       await stopPromise;
       input.abortSignal?.removeEventListener("abort", abort);
+      worker.tasks?.close();
+      if (worker.tasks) this.remember(this.taskHistory, worker.sessionId, worker.tasks.snapshot());
+      if (worker.usage.context) this.remember(this.contexts, worker.sessionId, { cwd: worker.cwd, value: worker.usage.context });
+      await worker.app?.close();
       // Each turn loads the durable native session in a fresh worker. This also
       // reapplies model defaults/environment and bounds idle process ownership.
       await worker.client.close();
       this.connections.delete(worker.client);
       for (const [key, value] of this.workers) if (value === worker) this.workers.delete(key);
       worker.turn = undefined;
-      await turn.events;
+      try { await turn.events; } catch (error) { throw withFailedTurnUsage(error, usage); }
     }
   }
 
   private emit(worker: Worker, event: EngineStreamEvent): void {
     const turn = worker.turn;
-    if (!turn || turn.controller.signal.aborted) return;
+    const lifecycle = event.type === "background_task_started" || event.type === "background_task_finished" || event.type === "scoped" && event.event.type === "scope_status";
+    if (!turn || turn.controller.signal.aborted && !lifecycle) return;
     turn.events = turn.events.then(async () => { await turn.input.onEngineEvent?.(event); });
     // Keep listener failures observed until the main task can surface them.
     void turn.events.catch(() => { turn.controller.abort(); });
   }
-  private update(worker: Worker, update: AcpRecord): void {
+  private update(worker: Worker, update: AcpRecord, sourceSession = worker.sessionId): void {
     const turn = worker.turn;
-    if (!turn || turn.controller.signal.aborted || !update) return;
+    if (!turn || !update) return;
+    if (worker.tasks?.update(sourceSession, update)) {
+      if (worker.tasks.snapshot().tasks.length) worker.app?.fenceChildren();
+      return;
+    }
+    if (turn.controller.signal.aborted) return;
+    const child = sourceSession !== worker.sessionId;
+    if (!child && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) worker.app?.observe(update);
+    const emit = (event: ScopedEngineEvent) => child ? worker.tasks?.emitChild(sourceSession, event) : this.emit(worker, event as EngineStreamEvent);
     const sessionId = worker.sessionId;
     if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
-      turn.text += update.content.text; turn.input.onProgress?.(turn.text);
-      this.emit(worker, { type: "assistant_text", text: update.content.text, delta: true, sessionId });
+      if (!child) { turn.text += update.content.text; turn.input.onProgress?.(turn.text); }
+      emit({ type: "assistant_text", text: update.content.text, delta: true, sessionId });
     } else if (update.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
-      this.emit(worker, { type: "thinking", text: update.content.text, delta: true, sessionId });
+      emit({ type: "thinking", text: update.content.text, delta: true, sessionId });
     } else if (update.sessionUpdate === "tool_call") {
-      this.emit(worker, { type: "tool_use", toolName: update.title ?? update.kind ?? "Cursor tool", toolUseId: update.toolCallId, toolInput: update.rawInput, sessionId });
+      emit({ type: "tool_use", toolName: update.title ?? update.kind ?? "Cursor tool", toolUseId: update.toolCallId, toolInput: update.rawInput, sessionId });
     } else if (update.sessionUpdate === "tool_call_update" && ["completed", "failed"].includes(update.status)) {
-      this.emit(worker, { type: "tool_result", toolUseId: update.toolCallId, output: (update.content ?? []).map((part: AcpRecord) => part.content?.text ?? "").filter(Boolean).join("\n"), isError: update.status === "failed", sessionId });
+      emit({ type: "tool_result", toolUseId: update.toolCallId, output: (update.content ?? []).map((part: AcpRecord) => part.content?.text ?? "").filter(Boolean).join("\n"), isError: update.status === "failed", sessionId });
     }
   }
   private async approve(worker: Worker, toolName: string, toolInput: unknown, scopes?: { once?: "once"; session?: "always" }): Promise<EngineApprovalDecision> {
@@ -260,14 +308,21 @@ export class CursorAcpAdapter implements CodexAdapter {
     } finally { signal.removeEventListener("abort", onAbort); }
   }
   private async handleRequest(worker: Worker, method: string, params: AcpRecord): Promise<unknown> {
-    if (params.sessionId && params.sessionId !== worker.sessionId) throw new Error("Foreign Cursor session");
+    if (params.sessionId && !worker.tasks?.owns(params.sessionId)) throw new Error("Foreign Cursor session");
     if (!worker.turn || worker.turn.controller.signal.aborted || worker.loading) return { outcome: { outcome: "cancelled" } };
     if (method === "session/request_permission") {
       const options: AcpRecord[] = Array.isArray(params.options) ? params.options.filter(o => o && typeof o.optionId === "string") : [];
       const once = options.find(option => option.kind === "allow_once");
       // Workers end after every turn. Offer only a one-time grant, because a
       // native process-wide allow_always grant cannot promise session scope.
-      const decision = worker.mode === "bypass" ? { behavior: "allow", scope: "once" } as EngineApprovalDecision : await this.approve(worker, params.toolCall?.title ?? "Cursor tool", params.toolCall?.rawInput ?? params.toolCall, { ...(once ? { once: "once" as const } : {}) });
+      const raw = params.toolCall?.rawInput;
+      // Native Agent's permission request may omit rawInput; its preceding
+      // foreground tool_call already binds the opaque ID to this MCP server.
+      const appTool = worker.app && worker.app.ownsCall(params.toolCall?.toolCallId);
+      // Native App tools perform recipient/file authorization inside Host dispatch.
+      // Children cannot borrow those conversation-bound tools.
+      const decision = appTool ? { behavior: params.sessionId === worker.sessionId ? "allow" : "deny", scope: "once" } as EngineApprovalDecision
+        : worker.mode === "bypass" ? { behavior: "allow", scope: "once" } as EngineApprovalDecision : await this.approve(worker, params.toolCall?.title ?? "Cursor tool", raw ?? params.toolCall, { ...(once ? { once: "once" as const } : {}) });
       const selected = decision.behavior === "allow" ? once : options.find(option => option.kind === "reject_once");
       return selected ? { outcome: { outcome: "selected", optionId: selected.optionId } } : { outcome: { outcome: "cancelled" } };
     }
@@ -291,7 +346,36 @@ export class CursorAcpAdapter implements CodexAdapter {
       const decision = await this.approve(worker, "Cursor plan approval", { name: params.name, overview: params.overview, plan: params.plan, todos: params.todos }, { once: "once" });
       return { outcome: { outcome: decision.behavior === "allow" ? "accepted" : "rejected" } };
     }
+    // Some Agent versions send these documented notifications as extension requests.
+    if (["cursor/task", "cursor/update_todos", "cursor/generate_image"].includes(method)) return {};
     throw new Error("Unsupported Cursor request");
+  }
+  private remember<T>(map: Map<string, T>, id: string, value: T): void {
+    map.delete(id); map.set(id, value);
+    while (map.size > 64) map.delete(map.keys().next().value!);
+  }
+  async listTasks(sessionId: string): Promise<EngineTaskSnapshot> {
+    return this.workers.get(sessionId)?.tasks?.snapshot() ?? structuredClone(this.taskHistory.get(sessionId) ?? { supported: false, tasks: [] });
+  }
+  async stopTask(sessionId: string, input: { taskId: string }): Promise<EngineTaskControlResult> {
+    const worker = this.workers.get(sessionId), child = worker?.tasks?.target(input.taskId);
+    const known = worker?.tasks?.snapshot().tasks.find(task => task.id === input.taskId);
+    if (known?.status === "running" && !known.canStop) return { outcome: "rejected", reason: "unsupported" };
+    if (!child || !worker?.turn || worker.turn.controller.signal.aborted) return { outcome: "rejected", reason: "stale" };
+    try {
+      worker.client.notify("session/cancel", { sessionId: child.sessionId });
+      const confirmed = await worker.tasks!.waitForTerminal(child, this.options.cancelTimeoutMs ?? 2_000);
+      return confirmed && child.task.status === "stopped" ? { outcome: "accepted" } : { outcome: "unknown", reason: "uncertain" };
+    } catch { return { outcome: "unknown", reason: "uncertain" }; }
+  }
+  async getContextUsage(sessionId: string, input?: { workspaceOverride?: string; passive?: boolean }): Promise<EngineContextUsage | null> {
+    const worker = this.workers.get(sessionId), saved = this.contexts.get(sessionId);
+    const cwd = worker?.cwd ?? saved?.cwd;
+    if (input?.workspaceOverride && cwd) {
+      const requested = await realpath(input.workspaceOverride).catch(() => ""), bound = await realpath(cwd).catch(() => "");
+      if (!requested || !bound || (process.platform === "win32" ? requested.toLowerCase() !== bound.toLowerCase() : requested !== bound)) return null;
+    }
+    return structuredClone(worker?.usage.context ?? saved?.value ?? null);
   }
   hasPendingNativeWork(): boolean { return this.opening.size > 0 || [...this.workers.values()].some(worker => !!worker.turn); }
   async destroy(): Promise<void> {

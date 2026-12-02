@@ -70,7 +70,7 @@ describe("shared engine command rules", () => {
       expect((await send("/effort high")).join("\n")).toContain("does not expose a separate effort");
       expect((await readConfig(stateDir)).effort).toBeUndefined();
       expect((await send("/goal build a page")).join("\n")).toContain("No task was started");
-      expect((await send("/usage")).join("\n")).toContain("budgets cannot track or limit Cursor");
+      expect((await send("/usage")).join("\n")).toContain("Host budgets cannot cover unreported costs");
     });
   });
   it("does not claim Pi enabled sandboxed YOLO or silently change its existing permissions", async () => {

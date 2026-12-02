@@ -1,5 +1,5 @@
 import { test, expect as baseExpect } from "@playwright/test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { cursorHost } from "../../tests/helpers/cursor-host.js";
@@ -11,11 +11,11 @@ test.use({ actionTimeout: 15_000 });
 const expect = baseExpect.configure({ timeout: 15_000 });
 
 for (const width of [390, 1360]) test("Cursor ordinary Bot creation, streamed tasks, approvals, stop and model configuration · " + width, async ({ browser }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const root = await mkdtemp(path.join(os.tmpdir(), "tarobird-cursor-ui-"));
   const discover = HubEngineSettings.prototype.warmDiscovery;
   HubEngineSettings.prototype.warmDiscovery = function (options) { return discover.call(this, { ...options, probeShell: false, timeoutMs: 500 }); };
-  const hub = await cursorHost(root, path.resolve("dist"));
+  const hub = await cursorHost(root, path.resolve("dist"), true);
   const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: "block" });
   const page = await context.newPage(), errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -45,6 +45,11 @@ for (const width of [390, 1360]) test("Cursor ordinary Bot creation, streamed ta
     const send = async (text: string) => { await page.getByRole("textbox", { name: "消息", exact: true }).fill(text); await page.getByRole("button", { name: "发送消息", exact: true }).click(); };
     await send("first"); await expect(page.locator(".message-body").getByText("Hello 世界 · model-a", { exact: true })).toBeVisible();
     await send("history"); await expect(page.locator(".message-body").getByText('["first","history"]', { exact: true })).toBeVisible();
+    const workspace = JSON.parse(await readFile(configPath, "utf8")).workspacePath;
+    await writeFile(path.join(workspace, "artifact.txt"), "Cursor browser artifact bytes");
+    await send("native-app"); await expect(page.locator(".message-body").getByText("artifact.txt", { exact: true }).first()).toBeVisible();
+    await send("usage"); await expect(page.locator(".message-body").getByText("Metered reply", { exact: true })).toBeVisible();
+    await send("/usage"); await expect(page.locator(".message-body").getByText(/上下文占用不等于计费 token/).first()).toBeVisible();
     await send("permission"); await expect(page.getByRole("button", { name: "允许一次", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "允许一次", exact: true }).click();
     await expect(page.locator(".message-body").getByText(/"optionId":"yes"/)).toBeVisible();
@@ -55,9 +60,21 @@ for (const width of [390, 1360]) test("Cursor ordinary Bot creation, streamed ta
     await question.getByRole("checkbox", { name: "Beta", exact: true }).check();
     await page.getByRole("button", { name: "提交", exact: true }).click();
     await expect(page.locator(".message-body").getByText(/"selectedOptionIds":\["a","b"\]/)).toBeVisible();
+    await send("children"); await expect(page.locator(".message-body").getByText("Children started", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "子代理与后台任务", exact: true }).click();
+    const tasks = page.getByRole("dialog", { name: "子代理与后台任务", exact: true });
+    await expect(tasks.getByRole("article", { name: "Beta", exact: true }).getByRole("button", { name: "停止此任务", exact: true })).toHaveCount(0);
+    const alpha = tasks.getByRole("article", { name: "Alpha", exact: true });
+    await alpha.getByRole("button", { name: "停止此任务", exact: true }).click(); await expect(alpha).toContainText("已停止");
+    await expect(tasks.getByRole("article", { name: "Beta", exact: true })).toContainText("执行中");
+    await tasks.getByRole("button", { name: "关闭任务列表", exact: true }).click();
+    await page.getByRole("button", { name: "停止当前轮次", exact: true }).click();
     await send("ignore-cancel"); await expect(page.locator(".message-body").getByText("Started", { exact: true })).toBeVisible({ timeout: 15_000 });
+    await send("queued-once"); await expect(page.locator(".prompt-queue-trigger")).toBeVisible();
+    expect((await readFile(path.join(workspace, "requests.jsonl"), "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(frame => frame.method === "session/prompt" && frame.params.prompt.at(-1).text === "queued-once")).toHaveLength(0);
     await page.getByRole("button", { name: "停止当前轮次", exact: true }).click();
     await expect(page.locator(".native-run-status").getByText("已停止", { exact: true }).first()).toBeVisible();
+    await expect.poll(async () => (await readFile(path.join(workspace, "requests.jsonl"), "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(frame => frame.method === "session/prompt" && frame.params.prompt.at(-1).text === "queued-once").length).toBe(1);
     await openBotSettings(page); await page.getByRole("button", { name: "调整 Bot 模型", exact: true }).click();
     await page.getByLabel("选择模型", { exact: true }).selectOption("model-b");
     await expect(page.getByLabel("模型思考强度", { exact: true })).toHaveCount(0);

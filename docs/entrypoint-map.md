@@ -3,6 +3,14 @@
 [Cursor official ACP](client/cursor-engine.md) connects ordinary Bots through
 `src/codex/cursor-acp-adapter.ts` and its bounded stdio client. App and CLI share
 Bot APIs, Core/Bridge session binding, streaming, approval cards and cancellation.
+`cursor-tasks.ts` binds announced native children to scoped output and opaque
+task controls; cancel requires each child's explicit capability and receipt.
+`cursor-app-tools.ts` injects per-turn loopback HTTP MCP with exact foreground
+call evidence and shared App authorization. Native child announcements revoke
+App dispatch for that turn because Cursor shares its MCP lease with children.
+`cursor-usage.ts` separates prompt token billing from context pressure and uses
+only verified cumulative USD baselines. Busy input uses the shared durable queue;
+a concurrent ACP prompt cancels the existing turn and is never used as steering.
 `src/host-cli/chat.ts` sends owner messages and card answers over the same signed
 App protocol; it does not create a second task executor. Cursor discovery, model
 catalogs and process launch live under `src/runtime/cursor-*.ts`.

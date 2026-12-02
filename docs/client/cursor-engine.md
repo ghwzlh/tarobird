@@ -30,6 +30,10 @@ App「新建 Bot」选择 Cursor、模型和工作目录。Cursor 默认人工�
 | 工具审批 | 普通模式经 App 卡片或 CLI `/approve`、`/deny`；仅承诺允许一次 |
 | 问答与计划 | `cursor/ask_question` 转共享问答表单；`cursor/create_plan` 等待批准 |
 | 停止 | `/stop` 或 App 停止按钮发送 `session/cancel`，未终结则结束进程树并等待退出 |
+| 运行中输入 | 使用 Host 持久队列，App / CLI 可管理；前轮停止并确认退出后再执行下一条 |
+| 子代理与后台任务 | 原生子会话独立展示，App 任务列表与 CLI 共用按能力停止路由 |
+| 原生 App 工具 | 每轮注入本机 HTTP MCP，复用共享文件、批次、组件及工作台权限和回执 |
+| 用量 | 接收根 prompt 的 token、缓存及可靠 USD 增量；上下文压力独立读取，缺失数据为未知 |
 | 模型配置 | 从 `agent --list-models` 发现，Bot 设置及 `/model` 共用配置校验，后续轮次生效 |
 | 文件 | 主机文件路径进入任务；支持的图片以内嵌 ACP 内容发送，单张最多 5 MiB |
 
@@ -47,15 +51,18 @@ Bot 模型，避免修改 Cursor 全局模型配置。
 发送成新回复。权限等待和初始化也可停止。超时、无效帧、断管及结果未知
 不会自动重发任务。默认单轮上限一小时，遵从共享的运行时超时开关。
 
-当前没有 Cursor 结构化 token、费用、额度数据；`/usage` 和 `/status` 明确提示
-主机预算无法追踪或限制 Cursor 任务。没有额外实现原生 steer、旁问、
-历史回退或 `/goal` 目标模式。旧 App 未显式请求 `includeCursor=1` 时，
+原生能力边界和本次验证见下文。没有额外实现旁问、历史回退或 `/goal` 目标模式。
+旧 App 未显式请求 `includeCursor=1` 时，
 模型与引擎目录保持兼容；CLI 和本版 App 主动请求 Cursor。
+
+新增四项能力的协议边界与验证见 [2026-12-02 补齐记录](cursor-capabilities-2026-12-02.md)。
 
 ## 实现与验证
 
 `src/codex/cursor-acp-client.ts` 管理有界 JSON-RPC stdio、请求超时和进程退出；
 `cursor-acp-adapter.ts` 管理认证、原生会话、事件转换、审批及停止。
+`cursor-tasks.ts` 管理子任务绑定，`cursor-app-tools.ts` 管理临时 MCP 及调用授权，
+`cursor-usage.ts` 区分上下文压力、计费 token 和费用基线。
 `src/runtime/cursor-*.ts` 管理程序与模型发现。共享状态仍归 Host/Bridge 所有。
 `src/host-cli/chat.ts` 使用签名认证的 App 消息和卡片协议，不另建执行器。
 持久化 Cursor 程序设置或环境变量需要 `cursor-state-v1` 运行时能力，

@@ -13,12 +13,14 @@ import { runHostCli } from "../src/host-cli/cli.js";
 import { createBotSchema } from "../src/client-protocol/bots.js";
 import { runChatCommand } from "../src/host-cli/chat.js";
 import type { CardElement } from "../src/client-protocol/index.js";
+import { runTasksCommand } from "../src/host-cli/tasks.js";
+import { runQueueCommand } from "../src/host-cli/queue.js";
 
 it("creates and configures Cursor through the enrolled CLI, then runs/resumes/approves/stops through the shared Gateway", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "tarobird-cursor-host-"));
   const original = HubEngineSettings.prototype.warmDiscovery;
   const discovery = vi.spyOn(HubEngineSettings.prototype, "warmDiscovery").mockImplementation(function (this: HubEngineSettings, options) { return original.call(this, { ...options, probeShell: false, timeoutMs: 500 }); });
-  const hub = await cursorHost(root);
+  const hub = await cursorHost(root, undefined, true);
   let closeControl: (() => Promise<void>) | undefined, client: LocalHostClient | undefined;
   try {
     closeControl = await startHubControl(path.join(root, "hub"), { running: true, pid: process.pid, url: hub.url, instanceUrl: hub.instanceUrl, publicKey: hub.auth.publicKey }, () => {}, { enrollController: value => hub.enrollLocalController(value) });
@@ -45,6 +47,18 @@ it("creates and configures Cursor through the enrolled CLI, then runs/resumes/ap
     await vi.waitFor(async () => expect(await has("Hello 世界 · model-b")).toBe(true), { timeout: 12_000 });
     await send("history"); await vi.waitFor(async () => expect(await has('["first","history"]')).toBe(true), { timeout: 12_000 });
     const workspace = JSON.parse(await readFile(config, "utf8")).workspacePath as string;
+    await writeFile(path.join(workspace, "artifact.txt"), "Cursor artifact exact bytes");
+    await send("native-app");
+    await vi.waitFor(async () => {
+      const messages = (await hub.store.snapshot("owner", chat.id)).messages;
+      expect(messages.some(message => message.blocks.some(block => block.type === "file" && block.name === "artifact.txt"))).toBe(true);
+    }, { timeout: 12_000 });
+    const fileBlock = (await hub.store.snapshot("owner", chat.id)).messages.flatMap(message => message.blocks).find(block => block.type === "file" && block.name === "artifact.txt")!;
+    if (fileBlock.type !== "file") throw new Error("Missing artifact");
+    const downloaded = await hub.attachments.download({ userId: "owner" }, fileBlock.attachmentId);
+    expect(await readFile(downloaded.path, "utf8")).toBe("Cursor artifact exact bytes");
+    await send("usage"); await vi.waitFor(async () => expect(await has("Metered reply")).toBe(true), { timeout: 12_000 });
+    await send("/usage"); await vi.waitFor(async () => expect(await has("上下文占用不等于计费 token")).toBe(true), { timeout: 12_000 });
     const nativeId = (await import("node:fs/promises").then(fs => fs.readdir(workspace))).find(file => /^[0-9a-f-]{36}\.json$/.test(file))!.slice(0, -5);
     await send("/resume"); await vi.waitFor(async () => expect(await has(nativeId)).toBe(true), { timeout: 12_000 });
     await send(`/resume session ${nativeId}`);
@@ -65,11 +79,27 @@ it("creates and configures Cursor through the enrolled CLI, then runs/resumes/ap
     await vi.waitFor(async () => expect(await has('"selectedOptionIds":["a","b"]')).toBe(true), { timeout: 12_000 });
     await send("plan"); await vi.waitFor(async () => expect(await has("Cursor plan approval")).toBe(true), { timeout: 12_000 });
     await send("/deny"); await vi.waitFor(async () => expect(await has('"outcome":"rejected"')).toBe(true), { timeout: 12_000 });
+    await send("children");
+    await vi.waitFor(async () => expect((await runTasksCommand(client!, "list", chat.id, { bot: bot.id })).tasks).toHaveLength(2), { timeout: 12_000 });
+    const tasks = await runTasksCommand(client!, "list", chat.id, { bot: bot.id });
+    const alpha = tasks.tasks.find(task => task.label === "Alpha")!, beta = tasks.tasks.find(task => task.label === "Beta")!;
+    expect(beta.canStop).toBe(false);
+    expect(await runTasksCommand(client!, "stop", chat.id, { bot: bot.id, task: alpha.id })).toMatchObject({ outcome: "accepted" });
+    expect((await runTasksCommand(client!, "list", chat.id, { bot: bot.id })).tasks.find(task => task.id === beta.id)?.status).toBe("running");
+    await send("/stop");
     await send("ignore-cancel"); await vi.waitFor(async () => expect(await has("Started")).toBe(true), { timeout: 12_000 });
+    await send("queued-once");
+    await vi.waitFor(async () => expect((await runQueueCommand(client!, "list", chat.id, { bot: bot.id })).items.some(item => blocksText(item.message.blocks) === "queued-once")).toBe(true), { timeout: 12_000 });
+    const beforeStop = (await readFile(path.join(workspace, "requests.jsonl"), "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
+    expect(beforeStop.filter(frame => frame.method === "session/prompt" && frame.params.prompt.at(-1).text === "queued-once")).toHaveLength(0);
     await send("/stop");
     expect(bot.engine).toBe("cursor");
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try { await runHostCli(["--help"]); expect(JSON.stringify(log.mock.calls)).toContain("cursor"); } finally { log.mockRestore(); }
+    await vi.waitFor(async () => {
+      const frames = (await readFile(path.join(workspace, "requests.jsonl"), "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
+      expect(frames.filter(frame => frame.method === "session/prompt" && frame.params.prompt.at(-1).text === "queued-once")).toHaveLength(1);
+    }, { timeout: 12_000 });
     await send("after-stop");
     // Inspect durable native history to prove the next turn actually completed.
     await send("history");
